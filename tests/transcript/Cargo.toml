@@ -1,0 +1,13 @@
+[package]
+name = "igmp-transcript"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+igmp-world = { path = "../../packs/minecraft-java" }
+igmp-stage = { path = "../../packs/tft-set10" }
+igmp-probe = { path = "../probe" }
+igmp-protocol.workspace = true
+serde_json.workspace = true

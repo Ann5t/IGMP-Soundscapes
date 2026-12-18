@@ -1,0 +1,27 @@
+"""Materialize a read-only copy of the player protocol for a paired local build."""
+import argparse
+from pathlib import Path
+import shutil
+
+ROOT = Path(__file__).resolve().parents[1]
+
+def prepare(player=None):
+    candidates = [Path(player)] if player else [
+        ROOT.parent / name for name in ("IGMP", "immersive-minecraft-music-player")
+    ]
+    for repo in candidates:
+        protocol = repo / "crates/protocol"
+        if not (protocol / "Cargo.toml").is_file():
+            continue
+        for name in ["Cargo.toml", "src/lib.rs"]:
+            to = ROOT / "sdk" / name
+            to.parent.mkdir(parents=True, exist_ok=True)
+            if not to.exists() or to.read_bytes() != (protocol / name).read_bytes():
+                shutil.copyfile(protocol / name, to)
+        return repo.resolve()
+    raise FileNotFoundError("Use --player with the matching IGMP checkout")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--player")
+    print(prepare(parser.parse_args().player))
