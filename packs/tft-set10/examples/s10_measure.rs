@@ -101,6 +101,8 @@ fn stats(count: u64) {
     let mut active_count = 0;
     let mut changes = 0;
     let mut visits = 0;
+    let mut views = 0;
+    let mut openings = HashSet::new();
     let mut boards = HashSet::new();
     let mut endings = HashSet::new();
     let mut continuations = 0;
@@ -109,15 +111,20 @@ fn stats(count: u64) {
     let mut drafts = 0;
     for seed in 0..count {
         let plan = c.simulate(seed, None);
+        openings.insert(plan.route);
         let mut path = Vec::new();
+        let mut guest = None;
         let mut last_draft = None;
         let mut home_chord = 0;
         let mut mid = [None; 5];
         for e in &plan.events {
             if e.visit {
-                visits += 1;
+                visits += u64::from(guest.is_none());
+                views += u64::from(guest != Some(e.board));
+                guest = Some(e.board);
                 continue;
             }
+            guest = None;
             if carousel(e.round) {
                 if last_draft.is_some_and(|(r, _)| r == e.round) {
                     continue;
@@ -154,10 +161,11 @@ fn stats(count: u64) {
     };
     let mean_rolls = rolls.iter().map(|&a| u64::from(a)).sum::<u64>() as f64 / count as f64;
     println!(
-        "seeds={count} paths={} boards={} end_boards={} visits={visits} duration_ds={:?} rolls={:?} mean_rolls={mean_rolls:.4}",
+        "seeds={count} paths={} boards={} end_boards={} openings={} visits={visits} guest_panels={views} duration_ds={:?} rolls={:?} mean_rolls={mean_rolls:.4}",
         paths.len(),
         boards.len(),
         endings.len(),
+        openings.len(),
         percentiles(durations),
         percentiles(rolls)
     );
@@ -168,9 +176,74 @@ fn stats(count: u64) {
     );
 }
 
+// Drive the public API using a silent clock. Count wakes, never a render
+// loop's callback blocks. The final transition opens another match and is
+// counted as one wake of the match that just ended.
+fn schedule(n: u64) {
+    use igmp_protocol::{Event, Input, Settings, Soundscape};
+    let mut counts = Vec::new();
+    let mut seconds = 0.;
+    let mut burst = 0;
+    let mut total = 0u64;
+    let mut times = Vec::new();
+    let rate = 48000;
+    for seed in 0..n {
+        let end = u64::from(igmp_stage::sim::simulate(seed, None).end) * 100;
+        let mut stage = igmp_stage::Stage::default();
+        let mut t = 0;
+        times.clear();
+        let mut first = 0;
+        while t < end {
+            let event = if t == 0 {
+                Event::Open {
+                    seed,
+                    settings: Settings::new(),
+                    state: None,
+                }
+            } else {
+                Event::Wake
+            };
+            let plan = stage.handle(Input {
+                now_ms: t,
+                frame: t * 48,
+                rate,
+                event,
+            });
+            let wait = plan.wake_ms.unwrap();
+            assert!(wait > 0);
+            t += wait;
+            times.push(t);
+            while times[first] + 1000 <= t {
+                first += 1;
+            }
+            burst = burst.max(times.len() - first);
+        }
+        assert_eq!(t, end);
+        total += times.len() as u64;
+        seconds += end as f64 / 1000.;
+        counts.push(times.len());
+    }
+    counts.sort_unstable();
+    let distribution = [50, 90, 100].map(|p| counts[p * (counts.len() - 1) / 100]);
+    println!(
+        "seeds={n} wakes_p50_p90_max={distribution:?} wakes_per_minute={:.2} busiest_second={burst}",
+        total as f64 * 60. / seconds
+    );
+}
+
 fn main() -> Result<(), String> {
     match std::env::args().nth(1).as_deref() {
         Some("boards") => return boards(),
+        Some("schedule") => schedule(
+            std::env::args()
+                .nth(2)
+                .as_deref()
+                .unwrap_or("1000")
+                .parse::<u64>()
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or("expected a non-zero seed count")?,
+        ),
         Some(n) => stats(
             n.parse::<u64>()
                 .ok()

@@ -155,7 +155,7 @@ pub(crate) enum Cue {
         parts: Parts,
     },
     Show(usize, u8),
-    Arrive(Parts, u8),
+    Arrive(Parts, u8, bool),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -298,12 +298,20 @@ pub(crate) fn compile(events: &[Event], end: u32, rate: u32) -> Vec<Mark> {
     let mut phrase = Phrase::new(Clock::default(), INTRO);
     let mut status = (11, false);
     let frame = |ds| u64::from(ds) * u64::from(rate) / 10;
-    for e in events {
+    let mut remaining = events.iter().peekable();
+    while let Some(mut e) = remaining.next() {
         let at = frame(e.ds);
         let section = Section::of(e);
         if section != phrase.clock.section {
             let (cut, bridge, clock) = phrase.clock.handoff(at, section, rate);
             phrase.finish(cut, &mut marks);
+            // Coalesce board changes inside the bridge. The incoming
+            // downbeat should play and display the latest available view.
+            while let Some(next) = remaining
+                .next_if(|next| frame(next.ds) <= clock.start && Section::of(next) == section)
+            {
+                e = next;
+            }
             marks.push(Mark {
                 at: cut,
                 cue: Cue::Cross {
@@ -314,7 +322,7 @@ pub(crate) fn compile(events: &[Event], end: u32, rate: u32) -> Vec<Mark> {
             });
             marks.push(Mark {
                 at: clock.start,
-                cue: Cue::Arrive(e.parts, e.round),
+                cue: Cue::Arrive(e.parts, e.round, e.visit),
             });
             phrase = Phrase::new(clock, e.parts);
         } else {

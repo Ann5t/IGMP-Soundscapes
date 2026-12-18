@@ -243,9 +243,9 @@ impl Stage {
                 }
             }
             Cue::Show(role, key) => self.visible[role] = key,
-            Cue::Arrive(keys, round) => {
+            Cue::Arrive(keys, round, visit) => {
                 self.visible = keys;
-                self.status = (round, false);
+                self.status = (round, visit);
             }
             Cue::Change(s) => self.change(s, plan, input, retry),
             Cue::Cross {

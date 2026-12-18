@@ -279,6 +279,38 @@ fn next_match_cancels_every_queued_lane_including_the_bridge() {
 }
 
 #[test]
+fn a_visit_during_a_bridge_updates_the_incoming_ensemble_and_status() {
+    let mut scout = board(107, 41, *b"JCC", true);
+    scout.visit = true;
+    let notes = [
+        board(0, 41, INTRO, false),
+        board(100, 41, *b"JDD", true),
+        scout,
+        board(130, 41, *b"JDD", true),
+    ];
+    let marks = score::compile(&notes, 200, 24000);
+    let next = marks
+        .iter()
+        .find_map(|m| match m.cue {
+            Cue::Cross { parts, clock, .. } => Some((parts, clock.start)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(next.0, *b"JCC");
+    assert!(
+        marks
+            .iter()
+            .any(|m| m.at == next.1 && matches!(m.cue,Cue::Arrive(p,41,true) if p==*b"JCC"))
+    );
+    assert!(changes(&marks).iter().all(|s| s.start > 130 * 2400));
+    assert!(
+        marks
+            .iter()
+            .any(|m| matches!(m.cue, Cue::Round(41, false)) && m.at == 130 * 2400)
+    );
+}
+
+#[test]
 fn no_polling_and_no_lane_starts_in_the_past_even_at_an_odd_open_frame() {
     for seed in 0..72 {
         for rate in [24000, 48000] {
@@ -286,7 +318,7 @@ fn no_polling_and_no_lane_starts_in_the_past_even_at_an_odd_open_frame() {
             let mut frame = 487;
             let mut plan = stage.handle(input(frame, rate, opening(seed)));
             let end = stage.end;
-            let mut wakes = 0;
+            let mut times = Vec::new();
             while frame < end {
                 assert!(
                     plan.batches
@@ -299,10 +331,24 @@ fn no_polling_and_no_lane_starts_in_the_past_even_at_an_odd_open_frame() {
                 }
                 let wait = plan.wake_ms.unwrap();
                 assert!((1..=86400000).contains(&wait));
+                // Wake only for an actual cue or the match boundary. New
+                // scouting paths can contain many more changes than a quiet
+                // game, so check latency and rate rather than a fixed count.
+                let due = stage
+                    .marks
+                    .get(stage.cursor)
+                    .map_or(end, |m| stage.start + m.at);
                 frame += wait * u64::from(rate) / 1000;
+                assert!(frame <= due && due - frame < u64::from(rate) / 1000);
+                times.push(frame);
+                assert!(times.len() <= stage.marks.len() + 1);
+                let n = times.len();
+                if n > 20 {
+                    assert!(frame - times[n - 21] >= u64::from(rate));
+                }
+                let cursor = stage.cursor;
                 plan = stage.handle(input(frame, rate, Event::Wake));
-                wakes += 1;
-                assert!(wakes < 200);
+                assert!(frame == end || stage.cursor > cursor);
             }
             assert_eq!(frame, end);
             assert_eq!(plan.display.unwrap().title.en, "Intro");
