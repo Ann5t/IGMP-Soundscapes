@@ -109,7 +109,7 @@ fn failed_skip_does_not_mark_the_rejected_song_as_played() {
 #[test]
 fn skip_preserves_alternative_order_and_keeps_a_single_track_playable() {
     let mut recent = music::LastTrack::default();
-    let options = Rules(0).choices(0, &mut fastrand::Rng::with_seed(13));
+    let options = Rules::default().choices(0, &mut fastrand::Rng::with_seed(13));
     let prior = options[0].clone();
     let accepted = recent.select(vec![prior.clone()], 1, false);
     assert_eq!(accepted[0], prior);

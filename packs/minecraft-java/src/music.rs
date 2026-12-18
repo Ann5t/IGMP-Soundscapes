@@ -6,6 +6,12 @@ struct Entry {
     weight: u32,
     gain: f32,
 }
+struct Layer {
+    id: &'static str,
+    weight: u32,
+    gain: f32,
+    pitch: f32,
+}
 include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 fn pool(group: u8, scene: u8) -> &'static [Entry] {
     POOLS[group as usize * 29 + scene as usize]
@@ -48,35 +54,91 @@ impl LastTrack {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct Rules(pub u8);
+// These are separate saved fields in API 1. Keep the numeric preferences
+// stable, without repacking their product into a single legacy byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rules {
+    version: u8,
+    location: u8,
+    interval: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Special {
+    Creative,
+    Discs,
+    End,
+    Dragon,
+    Credits,
+    Underwater,
+    DeepDark,
+    NetherWastes,
+    Crimson,
+    SoulSand,
+    Basalt,
+}
+
+impl Special {
+    pub fn label(self) -> igmp_protocol::Text {
+        let (en, zh) = match self {
+            Self::Creative => ("Creative", "创造模式"),
+            Self::Discs => ("Music discs", "音乐唱片"),
+            Self::End => ("The End", "末地"),
+            Self::Dragon => ("Ender dragon", "末影龙"),
+            Self::Credits => ("End poem", "终末之诗"),
+            Self::Underwater => ("Underwater", "水下"),
+            Self::DeepDark => ("Deep dark", "深暗之域"),
+            Self::NetherWastes => ("Nether wastes", "下界荒地"),
+            Self::Crimson => ("Crimson forest", "绯红森林"),
+            Self::SoulSand => ("Soul sand valley", "灵魂沙峡谷"),
+            Self::Basalt => ("Basalt deltas", "玄武岩三角洲"),
+        };
+        igmp_protocol::Text::new(en, zh)
+    }
+}
+
 impl Rules {
-    // Keep the original fixed-scene preference codes for upgrades.
+    pub fn special(self) -> Option<Special> {
+        match self.location {
+            13 => Some(Special::Creative),
+            14 => Some(Special::Discs),
+            15 => Some(Special::End),
+            16 => Some(Special::Dragon),
+            17 => Some(Special::Credits),
+            18 => Some(Special::Underwater),
+            19 => Some(Special::DeepDark),
+            20 => Some(Special::NetherWastes),
+            21 => Some(Special::Crimson),
+            22 => Some(Special::SoulSand),
+            23 => Some(Special::Basalt),
+            _ => None,
+        }
+    }
     pub fn auto(self) -> bool {
-        (108..135).contains(&self.0) || (self.0 >= 135 && (self.0 - 135) % 15 < 3)
+        matches!(self.location, 0 | 13 | 14)
     }
     pub fn group(self) -> u8 {
-        match self.0 {
-            0..108 => self.0 / 12,
-            108..135 => (self.0 - 108) / 3,
-            _ => 9 + (self.0 - 135) / 15,
-        }
+        // 1.21.6 and 1.21.7–10 differ only in their playable discs.
+        if self.version == 12 { 4 } else { self.version }
     }
     pub fn scene(self) -> u8 {
-        if self.auto() {
-            0
-        } else if self.0 >= 135 {
-            ((self.0 - 135) % 15) / 3 - 1
-        } else {
-            self.0 / 3 % 4
+        match self.location {
+            1..=12 => self.location - 1,
+            15..=23 => 1, // no overworld clock, weather or creatures
+            _ => 0,
         }
     }
+    pub fn same_edition(self, other: Self) -> bool {
+        self.version == other.version
+    }
+
     pub fn same_pool(self, previous_group: u8, sound: u8) -> bool {
         previous_group == self.group() || pool(previous_group, sound) == pool(self.group(), sound)
     }
 
     pub fn menu(self) -> bool {
-        self.scene() == 1
+        self.location == 2
     }
 
     fn samples_while_playing(self) -> bool {
@@ -95,9 +157,23 @@ impl Rules {
     }
 
     fn gap_ticks(self) -> (u64, u64) {
-        match (self.scene(), self.0 % 3) {
+        match self.special() {
+            Some(Special::Dragon | Special::Credits) => return (0, 0),
+            // Replacing a disc is a manual action in the game. Leave a short
+            // pause between discs in this opt-in listening mode.
+            Some(Special::Discs) => return (100, 100),
+            Some(Special::End) => {
+                return match self.interval {
+                    2 => (100, 100),
+                    1 => (6000, 12000),
+                    _ => (6000, 24000),
+                };
+            }
+            _ => {}
+        }
+        match (self.menu(), self.interval) {
             (_, 2) => (100, 100),
-            (1, _) => (20, 600),
+            (true, _) => (20, 600),
             (_, 1) => (12000, 12000),
             _ => (12000, 24000),
         }
@@ -130,22 +206,30 @@ impl Rules {
                 .filter(|v| *v <= max)
                 .unwrap_or(0)
         };
-        let group = get("version", 11);
-        let scene = get("scene", 4);
-        let rate = get("interval", 2);
-        Self(if group >= 9 {
-            135 + (group - 9) * 15 + scene * 3 + rate
-        } else if scene == 0 {
-            108 + group * 3 + rate
+        Self {
+            version: get("version", 12),
+            location: get("scene", 23),
+            interval: get("interval", 2),
+        }
+    }
+
+    fn special_pool(self, kind: Special) -> &'static [Entry] {
+        SPECIAL[self.version as usize * SCORES + kind as usize]
+    }
+    fn music_pool(self, destination: u8) -> &'static [Entry] {
+        if destination < 12
+            && let Some(kind) = self.special()
+        {
+            self.special_pool(kind)
         } else {
-            group * 12 + (scene - 1) * 3 + rate
-        })
+            pool(self.group(), destination)
+        }
     }
 
     /// Weighted order without replacement. Ignoring unavailable objects keeps
     /// the relative selection probabilities of all playable objects.
     pub fn choices(self, destination: u8, rng: &mut fastrand::Rng) -> Vec<Choice> {
-        let mut pool: Vec<_> = pool(self.group(), destination).iter().collect();
+        let mut pool: Vec<_> = self.music_pool(destination).iter().collect();
         let mut ordered = Vec::with_capacity(pool.len() + 2);
         while !pool.is_empty() {
             let total: u32 = pool.iter().map(|e| e.weight).sum();
@@ -169,8 +253,65 @@ impl Rules {
         ordered
     }
 
+    pub fn sound_layer(self, index: usize) -> (Choice, f32) {
+        let list = self.layers(index);
+        let mut cursor = fastrand::u32(..list.iter().map(|l| l.weight).sum::<u32>());
+        for l in list {
+            if cursor < l.weight {
+                return (Choice::new(l.id, l.gain), l.pitch);
+            }
+            cursor -= l.weight;
+        }
+        unreachable!("validated non-empty layer")
+    }
+    pub fn modern_effects(self) -> bool {
+        !matches!(self.version, 7 | 8 | 11)
+    }
+    fn layers(self, index: usize) -> &'static [Layer] {
+        let epoch = usize::from(self.modern_effects());
+        LAYERS[epoch * 16 + index]
+    }
+    pub fn layer_start(self) -> Option<usize> {
+        match self.special() {
+            Some(Special::Underwater) => Some(0),
+            Some(Special::NetherWastes) => Some(4),
+            Some(Special::Crimson) => Some(7),
+            Some(Special::SoulSand) => Some(10),
+            Some(Special::Basalt) => Some(13),
+            _ => None,
+        }
+    }
     pub fn prepare(self, nature: bool) -> Vec<String> {
         let (list, music) = QUEUES[self.group() as usize];
+        if let Some(kind) = self.special() {
+            let mut assets = Vec::new();
+            if nature {
+                if let Some(start) = self.layer_start() {
+                    let count = if start == 0 { 4 } else { 3 };
+                    for index in start..start + count {
+                        for item in self.layers(index) {
+                            if !assets.iter().any(|k| k == item.id) {
+                                assets.push(item.id.to_owned());
+                            }
+                        }
+                    }
+                } else if kind == Special::DeepDark {
+                    assets.extend(
+                        pool(self.group(), crate::ambient::CAVE)
+                            .iter()
+                            .map(|e| e.id.to_owned()),
+                    );
+                } else if matches!(kind, Special::Creative | Special::Discs) {
+                    assets.extend(list[..music].iter().map(|s| s.to_string()));
+                }
+            }
+            assets.extend(
+                self.special_pool(kind)
+                    .iter()
+                    .map(|entry| entry.id.to_owned()),
+            );
+            return assets;
+        }
         list[if nature { 0 } else { music }..]
             .iter()
             .map(|s| s.to_string())
@@ -187,50 +328,22 @@ mod tests {
     #[test]
     fn tags_are_unambiguous() {
         let mut seen = std::collections::BTreeMap::new();
-        for entry in POOLS.iter().flat_map(|p| p.iter()) {
+        for entry in POOLS.iter().chain(SPECIAL).flat_map(|p| p.iter()) {
             if let Some(old) = seen.insert(tag(entry.id), entry.id) {
                 assert_eq!(old, entry.id);
             }
         }
     }
     #[test]
-    fn automatic_ranges() {
-        for i in 0..27 {
-            let auto = Rules(108 + i);
-            assert!(auto.auto());
-            assert_eq!(auto.group(), i / 3);
-            assert_eq!(
-                auto.gap(120000, 0.7),
-                Rules(i / 3 * 12 + i % 3).gap(120000, 0.7)
-            );
-        }
-    }
-    #[test]
-    fn extended_codes() {
-        for g in 9..12 {
-            for scene in 0..5 {
-                for rate in 0..3 {
-                    let r = Rules(135 + (g - 9) * 15 + scene * 3 + rate);
-                    assert_eq!(r.group(), g);
-                    assert_eq!(r.auto(), scene == 0);
-                    assert_eq!(r.scene(), scene.saturating_sub(1));
-                }
-            }
-        }
-    }
-    #[test]
     fn split_chicken() {
-        for (r, group, gain) in [(117, 3, 0.8), (135, 9, 1.)] {
-            assert!(Rules(r).auto());
-            assert_eq!(Rules(r).group(), group);
+        for (group, gain) in [(3, 0.8), (9, 1.)] {
+            let r = Rules {
+                version: group,
+                ..Rules::default()
+            };
+            assert!(r.auto());
             assert!(pool(group, 22).iter().all(|e| e.gain == gain));
-            assert_eq!(Rules(r).gap(180000, 0.5), 600100);
-        }
-        for code in 138..150 {
-            let r = Rules(code);
-            assert_eq!(r.group(), 9);
-            assert!(!r.auto());
-            assert_eq!(r.scene(), (code - 138) / 3);
+            assert_eq!(r.gap(180000, 0.5), 600100);
         }
     }
     #[test]
@@ -255,17 +368,25 @@ mod tests {
     }
     #[test]
     fn intervals() {
-        for i in 0..9 {
-            let r = Rules(i * 12);
+        for i in 0..13 {
+            let r = Rules {
+                version: i,
+                location: 1,
+                interval: 0,
+            };
             assert_eq!(r.gap(180000, 0.), 600000);
             assert_eq!(
                 r.gap(180000, 0.5),
-                if matches!(i, 3 | 4) { 600100 } else { 900000 }
+                if matches!(i, 3 | 4 | 9 | 12) {
+                    600100
+                } else {
+                    900000
+                }
             );
-            assert_eq!(Rules(i * 12 + 1).gap(200, 0.9), 600000);
-            assert_eq!(Rules(i * 12 + 2).gap(0, 0.), 5000);
-            assert_eq!(Rules(i * 12 + 3).gap(0, 0.), 1000);
-            assert_eq!(Rules(i * 12 + 3).gap(0, 0.99999), 30000);
+            assert_eq!(Rules { interval: 1, ..r }.gap(200, 0.9), 600000);
+            assert_eq!(Rules { interval: 2, ..r }.gap(0, 0.), 5000);
+            assert_eq!(Rules { location: 2, ..r }.gap(0, 0.), 1000);
+            assert_eq!(Rules { location: 2, ..r }.gap(0, 0.99999), 30000);
         }
     }
     #[test]
@@ -279,21 +400,32 @@ mod tests {
     #[test]
     fn manifest_options_reach_all_versions_and_intervals() {
         let mut codes = std::collections::BTreeSet::new();
-        for group in 0..12 {
-            for scene in 0u8..5 {
+        for group in 0..13 {
+            for scene in 0u8..24 {
                 for rate in 0..3 {
                     let r = Rules::from_settings(&Settings::from([
                         ("version".into(), group.to_string()),
                         ("scene".into(), scene.to_string()),
                         ("interval".into(), rate.to_string()),
                     ]));
-                    assert_eq!(r.group(), group);
-                    assert_eq!(r.auto(), scene == 0);
-                    assert_eq!(r.scene(), scene.saturating_sub(1));
-                    codes.insert(r.0);
+                    assert_eq!(r.group(), if group == 12 { 4 } else { group });
+                    assert_eq!(r.auto(), matches!(scene, 0 | 13 | 14));
+                    assert_eq!(r.special().is_some(), scene >= 13);
+                    if scene <= 12 {
+                        assert_eq!(r.scene(), scene.saturating_sub(1));
+                    }
+                    let songs = r.music_pool(r.scene());
+                    assert!(!songs.is_empty());
+                    let queued = r.prepare(false);
+                    assert!(
+                        songs
+                            .iter()
+                            .all(|entry| queued.iter().any(|id| id == entry.id))
+                    );
+                    codes.insert(r);
                 }
             }
         }
-        assert_eq!(codes.len(), 180);
+        assert_eq!(codes.len(), 13 * 24 * 3);
     }
 }

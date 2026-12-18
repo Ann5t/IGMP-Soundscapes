@@ -32,6 +32,8 @@ fn playback_gain(id: &str, scene: u8, base: f32) -> f32 {
 fn main() {
     println!("cargo::rerun-if-changed=rules/pools.tsv");
     println!("cargo::rerun-if-changed=rules/levels.tsv");
+    println!("cargo::rerun-if-changed=rules/special.tsv");
+    println!("cargo::rerun-if-changed=rules/layers.tsv");
     println!("cargo::rerun-if-changed=rules/titles.tsv");
     // A song can have different object hashes across game versions.
     // Preserve sorted IDs for the guest's binary search.
@@ -64,7 +66,70 @@ fn main() {
         )
         .unwrap();
     }
-    let mut out = String::from("static POOLS: &[&[Entry]]=&[");
+    // Creative mode includes the ordinary game event as well as its six
+    // exclusive songs. Keep the special queues out of default prefetch.
+    const SCORES: usize = 11;
+    let mut extra = vec![String::new(); 13 * SCORES];
+    for group in 0..13 {
+        let ordinary = if group == 12 { 4 } else { group };
+        extra[group * SCORES].push_str(&pools[ordinary * 29]);
+    }
+    for row in include_str!("rules/special.tsv").lines() {
+        let fields: Vec<_> = row.split_ascii_whitespace().collect();
+        assert_eq!(fields.len(), 6);
+        let g: usize = fields[0].parse().unwrap();
+        let s: usize = fields[1].parse().unwrap();
+        let id = fields[2];
+        assert!(
+            g < 13 && s < SCORES && id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+        );
+        assert!(titles.contains_key(id) && LEVELS.contains_key(id));
+        let size: u64 = fields[3].parse().unwrap();
+        let weight: u32 = fields[4].parse().unwrap();
+        let gain = playback_gain(id, 0, fields[5].parse().unwrap());
+        assert!(size > 0 && weight > 0 && gain.is_finite() && gain > 0.);
+        write!(
+            &mut extra[g * SCORES + s],
+            "Entry{{id:{id:?},weight:{weight},gain:{gain:?}}},"
+        )
+        .unwrap();
+    }
+    let mut layers = vec![String::new(); 2 * 16];
+    for row in include_str!("rules/layers.tsv").lines() {
+        let fields: Vec<_> = row.split_ascii_whitespace().collect();
+        assert_eq!(fields.len(), 7);
+        let epoch: usize = fields[0].parse().unwrap();
+        let kind: usize = fields[1].parse().unwrap();
+        let id = fields[2];
+        assert!(
+            epoch < 2 && kind < 16 && id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+        );
+        let weight: u32 = fields[4].parse().unwrap();
+        let volume: f32 = fields[5].parse().unwrap();
+        let pitch: f32 = fields[6].parse().unwrap();
+        assert!(weight > 0 && (0.25..=4.).contains(&pitch) && (0.0..=1.).contains(&volume));
+        let looping = matches!(kind, 0 | 4 | 7 | 10 | 13);
+        let ceiling = if looping { 0.055 } else { 0.085 };
+        let (_, peak) = LEVELS[id];
+        // Same bus as rain, with a precomputed peak cap so long sounds stream.
+        let gain = (0.23 * volume).min(ceiling / peak.max(0.001));
+        write!(
+            &mut layers[epoch * 16 + kind],
+            "Layer{{id:{id:?},weight:{weight},gain:{gain:?},pitch:{pitch:?}}},"
+        )
+        .unwrap();
+    }
+    let mut out = format!("const SCORES:usize={SCORES};\nstatic LAYERS:&[&[Layer]]=&[");
+    for layer in layers {
+        assert!(!layer.is_empty());
+        writeln!(out, "&[{layer}],").unwrap();
+    }
+    out.push_str("];\nstatic SPECIAL: &[&[Entry]]=&[");
+    for songs in extra {
+        assert!(!songs.is_empty());
+        writeln!(out, "&[{songs}],").unwrap();
+    }
+    out.push_str("];\nstatic POOLS: &[&[Entry]]=&[");
     for p in pools {
         writeln!(out, "&[{p}],").unwrap();
     }
