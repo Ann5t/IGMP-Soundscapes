@@ -116,7 +116,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def copy_files(source, target, pattern):
+def copy_files(source, target, pattern, *, object_cache=False):
     if not ordinary(source):
         return 0
     count = 0
@@ -124,6 +124,15 @@ def copy_files(source, target, pattern):
         if not re.fullmatch(pattern, file.name) or not ordinary(file) or not file.is_file():
             continue
         dest = target / file.name
+        if object_cache:
+            if ordinary(dest) or not 0 < file.stat().st_size <= 64 * 1024 * 1024:
+                continue
+            # The legacy filename is a content ID. A bad copy must not
+            # prevent recovery from the other cache used by the old player.
+            with file.open("rb") as stream:
+                actual = hashlib.file_digest(stream, lambda: hashlib.sha1(usedforsecurity=False))
+            if actual.hexdigest() != file.name:
+                continue
         target.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(file, dest)
         if digest(file) != digest(dest):
@@ -141,20 +150,40 @@ def copy_data(root, android, data, key):
     files += copy_files(stems / "s10", library / "imports" / STAGE, r"(early|late)-[A-Z]-[012]\.pcm")
     files += copy_files(base / "diagnostics", data / "diagnostics",
                         r"(installation\.id|[0-9-]+\.jsonl)")
-    ordinary(base / "assets")
-    objects = base / "assets/objects"
-    if ordinary(objects):
+    # Only these two locations belonged to the desktop app. Leave unrelated
+    # launchers, installers, downloads and debug credentials alone.
+    caches = (base,) if android else (base, base / "listen-26.4")
+    for cache in caches:
+        if not ordinary(cache) or not ordinary(cache / "assets"):
+            continue
+        objects = cache / "assets/objects"
+        if not ordinary(objects):
+            continue
         for folder in objects.iterdir():
             if re.fullmatch("[a-f0-9]{2}", folder.name) and ordinary(folder) and folder.is_dir():
-                files += copy_files(folder, library / "objects" / folder.name, folder.name + "[0-9a-f]{38}")
+                files += copy_files(folder, library / "objects" / folder.name,
+                                    folder.name + "[0-9a-f]{38}", object_cache=True)
     return files
+
+
+def extended(path):
+    """Use absolute, normalized paths for long staging names on Windows."""
+    if os.name != "nt":
+        return path
+    text = str(path)
+    prefix = "\\\\?\\"
+    if text.startswith(prefix):
+        return path
+    if text.startswith("\\\\"):
+        return Path(prefix + "UNC\\" + text[2:])
+    return Path(prefix + text)
 
 
 def migrate(source, output, android, catalog, seed):
     ordinary(output)
     if not ordinary(source) or not source.is_dir():
         raise ValueError("Use an existing local export and a new destination")
-    source, output = source.resolve(), output.resolve()
+    source, output = extended(source.resolve()), extended(output.resolve())
     if source.is_relative_to(output) or output.is_relative_to(source):
         raise ValueError("Keep old and new data in separate directories")
     if ordinary(output):

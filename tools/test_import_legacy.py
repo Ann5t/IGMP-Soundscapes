@@ -1,4 +1,5 @@
 """No installed player or game data is read by these tests."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -44,12 +45,12 @@ class Migration(unittest.TestCase):
         root = self.root
         world = {"scene": 2, "time_ms": 250, "rain": True, "thunder": False, "seed": 5,
                  "rain_in": 13000, "thunder_in": 19000, "move_in": 10625}
-        obj = "ef" * 20
+        obj = hashlib.sha1(b"object", usedforsecurity=False).hexdigest()
         for name, text in {"rules": "151", "game": "1", "notice-v1": "1", "music-percent": "75",
                            "autostart": "1", "world-v1.json": json.dumps(world),
                            "music/demo.ogg": "demo", "s10/late-D-2.pcm": "sample",
                            "diagnostics/100-10-0.jsonl": "{}", "diagnostics/installation.id": "ff-a",
-                           "assets/objects/ef/" + obj: "object", "assets/debug.jks": "skip",
+                           f"assets/objects/{obj[:2]}/{obj}": "object", "assets/debug.jks": "skip",
                            "diagnostics/profile.key": "skip", "debug.jks": "skip"}.items():
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -72,11 +73,61 @@ class Migration(unittest.TestCase):
         lib = self.output / "libraries" / key
         self.assertEqual((lib / "imports" / STAGE / "late-D-2.pcm").read_bytes(), b"sample")
         self.assertEqual((lib / "imports" / WORLD / "demo.ogg").read_bytes(), b"demo")
-        self.assertEqual((lib / "objects/ef" / obj).read_bytes(), b"object")
+        self.assertEqual((lib / "objects" / obj[:2] / obj).read_bytes(), b"object")
         self.assertEqual(json.loads((self.output / MARKER).read_bytes())["copied"], 5)
         self.assertFalse(any(p.suffix in [".key", ".jks"] for p in self.output.rglob("*")))
         self.assertIn("Already imported", migrate(root, self.output, False, None, None))
         self.assertEqual(original, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
+
+    def test_desktop_recovers_the_old_listening_cache_without_duplicates(self):
+        key = "a" * 64
+        audio = [b"base", b"both", b"listen", b"recover", b"corrupt"]
+
+        def put(folder, data, corrupt=False):
+            name = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+            dest = self.root / folder / "assets/objects" / name[:2] / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"bad" if corrupt else data)
+
+        for item in audio[:2]:
+            put(".", item)
+        for item in audio[1:4]:
+            put("listen-26.4", item)
+        put(".", audio[3], True)
+        put("listen-26.4", audio[4], True)
+        put("unrelated", b"not a player cache")
+
+        def stage(_source, _catalog, data):
+            data.mkdir()
+            return key
+
+        migrate(self.root, self.output, False, None, stage)
+        objects = self.output / "libraries" / key / "objects"
+        self.assertCountEqual([p.read_bytes() for p in objects.glob("*/*")], audio[:4])
+        self.assertEqual(json.loads((self.output / MARKER).read_bytes())["copied"], 4)
+        self.assertEqual(len(list(self.root.glob("**/objects/*/*"))), 8)
+
+    def test_staging_can_cross_the_windows_path_limit_inside_a_checkout(self):
+        data = b"test audio"
+        obj = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+        relative = Path("objects") / obj[:2] / obj
+        src = self.root / "assets" / relative
+        src.parent.mkdir(parents=True)
+        src.write_bytes(data)
+        key = "a" * 64
+        # Only the temporary staging name makes this path exceed 260 chars.
+        suffix = Path("libraries") / key / relative
+        padding = 248 - len(str(self.output / suffix)) - 1
+        if padding <= 0:
+            self.skipTest("the temporary parent is already too long")
+        out = self.output.parent / ("x" * padding) / self.output.name
+
+        def stage(_source, _catalog, directory):
+            directory.mkdir()
+            return key
+
+        migrate(self.root, out, False, None, stage)
+        self.assertEqual((out / suffix).read_bytes(), data)
 
     def test_android_does_not_reuse_global_confirmation(self):
         (self.root / "no_backup").mkdir()
