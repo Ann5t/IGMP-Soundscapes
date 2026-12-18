@@ -18,6 +18,7 @@ pub struct Landscape {
     rain: u8,
     nature: bool,
     music_rng: fastrand::Rng,
+    track: music::LastTrack,
     menu: Option<PendingMenu>,
     began: u64,
     next: Option<u64>,
@@ -35,6 +36,7 @@ struct Mix {
     group: u8,
     nature: bool,
     menu_music: bool,
+    track: music::LastTrack,
     rain: u8,
 }
 
@@ -268,6 +270,7 @@ impl Soundscape for Landscape {
                 self.next = Some(now.saturating_add(2000));
             }
             self.rain = self.before.rain;
+            self.track = self.before.track;
             self.shown = None;
             self.retry = true;
             // A failed batch replaces the whole alarm. Respect any earlier
@@ -294,6 +297,7 @@ impl Soundscape for Landscape {
                 group: self.rules.group(),
                 nature: self.nature,
                 menu_music: self.rules.menu() && self.next.is_none(),
+                track: self.track,
                 rain: self.rain,
             };
         }
@@ -364,12 +368,11 @@ impl Soundscape for Landscape {
         {
             self.next = None;
             self.began = now;
-            let mut choices = self.rules.choices(place.scene, &mut self.music_rng);
-            choices.push(Choice::new("personal", 1.));
-            choices.push(Choice::new(
-                format!("preview-{}", self.music_rng.u8(1..=2)),
-                1.,
-            ));
+            let choices = self.track.select(
+                self.rules.choices(place.scene, &mut self.music_rng),
+                self.music_rng.u8(1..=2),
+                matches!(input.event, Event::Next),
+            );
             actions.push(Action::Play {
                 lane: "music".into(),
                 choices,

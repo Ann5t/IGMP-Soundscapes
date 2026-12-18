@@ -11,6 +11,43 @@ fn pool(group: u8, scene: u8) -> &'static [Entry] {
     POOLS[group as usize * 29 + scene as usize]
 }
 
+/// API 1 reports failed batches, but not which fallback actually played.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LastTrack {
+    title: Option<&'static str>,
+    preview: u8,
+}
+
+fn title(choice: &Choice) -> Option<&'static str> {
+    TITLES
+        .binary_search_by(|(id, _)| id.cmp(&choice.asset.as_str()))
+        .ok()
+        .map(|i| TITLES[i].1)
+}
+
+impl LastTrack {
+    pub fn select(&mut self, mut choices: Vec<Choice>, preview: u8, skip: bool) -> Vec<Choice> {
+        // Preserve the weighted order of the alternatives. A partially
+        // downloaded pool may still need the last song as its only option.
+        if skip
+            && let Some(last) = self.title
+            && let Some(at) = choices.iter().position(|c| title(c) == Some(last))
+        {
+            choices[at..].rotate_left(1);
+        }
+        self.title = choices.first().and_then(title);
+        // The two local previews use slots 1 and 2.
+        self.preview = if skip && preview == self.preview {
+            3 - preview
+        } else {
+            preview
+        };
+        choices.push(Choice::new("personal", 1.));
+        choices.push(Choice::new(format!("preview-{}", self.preview), 1.));
+        choices
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Rules(pub u8);
 impl Rules {

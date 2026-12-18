@@ -331,4 +331,5 @@ fn check_pool(plan: &Plan, group: u8, scene: u8) {
     assert_eq!(actual, expected);
 }
 
+mod skips;
 mod transitions;
