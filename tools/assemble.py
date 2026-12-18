@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import subprocess
@@ -14,8 +15,6 @@ import tempfile
 
 from sdk import ROOT, prepare
 
-OUT = ROOT / "out"
-LIB = OUT / "library"
 WASM = "wasm32-unknown-unknown"
 
 
@@ -28,7 +27,8 @@ def encoded(obj):
 
 
 class Builder:
-    def __init__(self, root, info, scratch):
+    def __init__(self, root, info, scratch, library):
+        self.library = library
         self.root, self.info, self.scratch = root, info, scratch
         self.program = None
         self.size = 0
@@ -36,7 +36,7 @@ class Builder:
 
     def blob(self, data):
         digest = hashlib.sha256(data).hexdigest()
-        path = LIB / "blobs" / digest
+        path = self.library / "blobs" / digest
         if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             temp = self.scratch / digest
             temp.write_bytes(data)
@@ -65,14 +65,64 @@ class Builder:
         self.artwork[name] = {}
         for key, suffix in [("wide", ""), ("tall", "-tall")]:
             file = self.root / "artwork" / f"{stem}{suffix}.png"
+            if (not file.resolve().is_relative_to(self.root.resolve()) or file.is_symlink()
+                    or not 0 < file.stat().st_size <= 8 * 1024 * 1024):
+                raise ValueError("Invalid image")
             self.artwork[name][key] = self.blob(file.read_bytes())
 
+    def playlist(self, spec):
+        """Configuration-only path. Only named files inside this package may be read."""
+        if not isinstance(spec, dict) or spec.keys() - {"tracks", "gap_ms", "artwork"}:
+            raise ValueError("Unsupported playlist option")
+        tracks = spec.get("tracks")
+        gap = spec.get("gap_ms", 0)
+        if not isinstance(tracks, list) or not 1 <= len(tracks) <= 2048:
+            raise ValueError("A playlist needs at least one track")
+        if type(gap) is not int or not 0 <= gap <= 86_400_000:
+            raise ValueError("Invalid gap in milliseconds")
+        for track in tracks:
+            if not isinstance(track, dict) or track.keys() - {"file", "title"}:
+                raise ValueError("Unsupported track option")
+            name = track.get("file", "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}\.(ogg|wav|flac|mp3)", name):
+                raise ValueError("Use a package-relative track filename")
+            key = name.rsplit(".", 1)[0]
+            path = self.root / "audio" / name
+            if (key in self.assets or not path.resolve().is_relative_to(self.root.resolve())
+                    or path.is_symlink() or not 0 < path.stat().st_size <= 64 * 1024 * 1024):
+                raise ValueError("Duplicate, invalid or oversized track")
+            title = track.get("title", {})
+            self.audio(key, path, "encoded", (title.get("en", key), title.get("zh", "")))
+        background = spec.get("artwork", "")
+        if background:
+            if not re.fullmatch(r"[a-z0-9_-]{1,80}", background):
+                raise ValueError("Invalid artwork name")
+            self.art(background, background)
+        self.preload.extend(self.assets)
+        self.program = dict(type="playlist", tracks=list(self.assets), gap_ms=gap,
+                            background=background)
+
     def build(self):
-        runpy.run_path(str(self.root / "prepare.py"))["prepare"](self)
+        info = dict(self.info)
+        if "playlist" in info:
+            if (self.root / "prepare.py").exists():
+                raise ValueError("A playlist cannot also run a preparation script")
+            self.playlist(info.pop("playlist"))
+            info.setdefault("required", ["playlist-1"])
+            info.setdefault("optional", [])
+            info.setdefault("next", {"en": "Next", "zh": "下一首"})
+            info.setdefault("settings", [])
+            info.setdefault("reads", [])
+            info.setdefault("save_version", 0)
+        else:
+            runpy.run_path(str(self.root / "prepare.py"))["prepare"](self)
         if self.program is None:
             raise ValueError("Missing program")
-        info = dict(self.info)
         manifest = {k: info.pop(k) for k in ("settings", "next", "save_version", "reads")}
+        if "attribution" in info:
+            if "attribution-1" not in info["required"]:
+                raise ValueError("Require attribution-1 when the About page must show a credit")
+            manifest["attribution"] = info.pop("attribution")
         manifest.update(id=info["id"], revision=info["revision"], program=self.program,
                         assets=self.assets, artwork=self.artwork, preload=self.preload)
         info.update(api=1, manifest=self.blob(encoded(manifest)))
@@ -81,14 +131,35 @@ class Builder:
         return info
 
 
+def check_revisions(previous, releases):
+    # Fail before making a signed catalog the client would reject.
+    known = {(r["id"], r["revision"]): r for r in previous.get("releases", [])}
+    seen = set()
+    for release in releases:
+        key = (release["id"], release["revision"])
+        if key in seen or known.get(key, release) != release:
+            raise ValueError(f"Choose a new revision for {key[0]} (current {key[1]})")
+        seen.add(key)
+    # Keep compatible older revisions available for clients without new capabilities.
+    # A retired id is omitted from discovery. Existing installs have signed receipts.
+    active = {r["id"] for r in releases}
+    return releases + [r for key, r in known.items() if key not in seen and key[0] in active]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--player")
     parser.add_argument("--probe", type=int, choices=(0, 1, 2), default=0,
                         help="Include the indicated local test revisions")
+    parser.add_argument("--profile", choices=("preview", "tests"),
+                        help="Keep the two-game build and laboratory indexes independent")
     args = parser.parse_args()
+    if args.profile == "preview" and args.probe:
+        parser.error("The test probe does not belong in a listening preview")
+    out = ROOT / "out" / (args.profile or "")
+    library = out / "library"
     player = prepare(args.player)
-    (LIB / "blobs").mkdir(parents=True, exist_ok=True)
+    (library / "blobs").mkdir(parents=True, exist_ok=True)
     folders = sorted((ROOT / "packs").glob("*/pack.json"))
     if args.probe:
         folders.append(ROOT / "tests/probe/pack.json")
@@ -99,17 +170,19 @@ def main():
             raise ValueError("The reviewed folder must match the release id")
         revisions = range(1, args.probe + 1) if file.parent == ROOT / "tests/probe" else [info["revision"]]
         for revision in revisions:
-            with tempfile.TemporaryDirectory(dir=OUT) as temp:
-                releases.append(Builder(file.parent, dict(info, revision=revision), Path(temp)).build())
-    body = OUT / "body.json"
+            with tempfile.TemporaryDirectory(dir=out) as temp:
+                releases.append(Builder(file.parent, dict(info, revision=revision), Path(temp), library).build())
+    body = out / "body.json"
     old = json.loads(body.read_bytes()) if body.exists() else {}
-    catalog = {"schema": 1, "sequence": old.get("sequence", 0) + 1, "releases": releases, "revoked": []}
+    history = check_revisions(old, releases)
+    catalog = {"schema": 1, "sequence": old.get("sequence", 0) + 1, "releases": history,
+               "revoked": old.get("revoked", [])}
     run(player, "cargo", "build", "--release", "--locked", "-p", "igmp-player", "--example", "seal")
     tool = player / "target/release/examples" / ("seal.exe" if os.name == "nt" else "seal")
-    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         (stage / "body.json").write_bytes(encoded(catalog))
-        run(player, tool, OUT / "development.pk8", stage / "body.json", stage / "catalog.json",
+        run(player, tool, out / "development.pk8", stage / "body.json", stage / "catalog.json",
             stage / "public.hex", "--create-dev-key")
         if args.probe == 2:
             # Exercise discovery and explicit opt-in updates in one running host.
@@ -117,12 +190,12 @@ def main():
                                       ("update", releases, 3)]:
                 fixture = dict(catalog, sequence=seq, releases=chosen)
                 (stage / "fixture.json").write_bytes(encoded(fixture))
-                run(player, tool, OUT / "development.pk8", stage / "fixture.json",
-                    OUT / f"fixture-{name}.json", stage / "public.hex")
-        (stage / "public.hex").replace(OUT / "public.hex")
+                run(player, tool, out / "development.pk8", stage / "fixture.json",
+                    out / f"fixture-{name}.json", stage / "public.hex")
+        (stage / "public.hex").replace(out / "public.hex")
         (stage / "body.json").replace(body)
-        (stage / "catalog.json").replace(LIB / "catalog.json")
-    print(f"Development library {catalog['sequence']} at {LIB}")
+        (stage / "catalog.json").replace(library / "catalog.json")
+    print(f"Development library {catalog['sequence']} at {library}")
 
 
 if __name__ == "__main__":

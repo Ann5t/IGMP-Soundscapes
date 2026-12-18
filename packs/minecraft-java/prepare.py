@@ -24,3 +24,5 @@ def prepare(build):
         build.audio(key, out / f"{key}.pcm", "prepared", title if n < 3 else ("", ""))
     for key in ["noon", "lake", "night", "dawn", "rain", "storm"]:
         build.art(key, key)
+        build.artwork[key]["glyph"] = {"noon": "sun", "lake": "sunset", "night": "moon",
+                                       "dawn": "sunrise", "rain": "rain", "storm": "lightning"}[key]

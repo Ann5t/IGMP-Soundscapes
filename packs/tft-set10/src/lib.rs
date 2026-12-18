@@ -36,6 +36,15 @@ fn en(key: u8) -> &'static str {
     }
 }
 
+fn caption(parts: [u8; 3], name: fn(u8) -> &'static str) -> String {
+    let labels = parts
+        .into_iter()
+        .filter(|&key| key != 0)
+        .map(name)
+        .collect::<Vec<_>>();
+    labels.join(" / ")
+}
+
 fn beat(frame: u64, origin: u64, rate: u32, bpm: u64) -> u64 {
     let unit = u64::from(rate) * 60;
     origin + ((frame - origin) * bpm).div_ceil(unit) * unit / bpm
@@ -163,10 +172,7 @@ impl Soundscape for Stage {
         self.parts = parts;
         let phase = format!("S10 {}-{}", round / 10, round % 10);
         out.display = Some(Display {
-            title: Text::new(
-                parts.map(en).join(" / "),
-                parts.map(rules::name).join(" / "),
-            ),
+            title: Text::new(caption(parts, en), caption(parts, rules::name)),
             detail: if scout {
                 Text::new(format!("{phase} · Scout"), format!("{phase} · 观战"))
             } else {
@@ -179,6 +185,13 @@ impl Soundscape for Stage {
 }
 
 igmp_protocol::export_soundscape!(Stage);
+
+#[test]
+fn the_title_contains_only_active_stems() {
+    assert_eq!(caption([0, b'0', 0], en), "Intro");
+    assert_eq!(caption([b'D', 0, b'H'], rules::name), "迪斯科 / 心之钢");
+    assert_eq!(caption(*b"JJJ", en), "Jazz / Jazz / Jazz");
+}
 
 #[test]
 fn frame_clock_is_relative_to_the_phase_not_rounded_blocks() {

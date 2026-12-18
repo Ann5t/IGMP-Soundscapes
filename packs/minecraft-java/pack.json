@@ -1,6 +1,6 @@
 {
   "id": "minecraft-java",
-  "revision": 1,
+  "revision": 3,
   "title": {
     "en": "Minecraft Java",
     "zh": "Minecraft Java 版"
@@ -11,7 +11,8 @@
     "loops-1",
     "objects-1",
     "motion-1",
-    "bed-1"
+    "bed-1",
+    "attribution-1"
   ],
   "optional": [
     "art-1",
@@ -227,5 +228,9 @@
         }
       ]
     }
-  ]
+  ],
+  "attribution": {
+    "en": "IGMP is an unofficial project. It is not affiliated with, approved or endorsed by Mojang or Microsoft.",
+    "zh": "IGMP 是非官方项目，与 Mojang 和 Microsoft 无关联，未获其批准或背书。"
+  }
 }
