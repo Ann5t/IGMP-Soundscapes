@@ -1,21 +1,32 @@
-//! A match evolves only at board events. No output device or audio buffers here.
+//! A match advances only on board, presentation and music events.
+//! The API 1 host owns the device, pause clock and sample rendering.
 pub mod rules;
+mod score;
 pub mod sim;
+pub use score::Bridge;
 
 use igmp_protocol::{
     Action, Batch, Bus, Choice, Display, Event, Input, Mode, Plan, Soundscape, Text,
 };
+use rules::{INTRO, Parts};
+use score::{Clock, Cue, Mark, Swap};
 
 #[derive(Default)]
 pub struct Stage {
-    match_plan: Option<sim::Plan>,
+    corpus: Option<sim::Corpus>,
+    previous: Option<usize>,
     seed: u64,
-    began: u64,
+    start: u64,
+    end: u64,
+    marks: Vec<Mark>,
     cursor: usize,
-    origin: u64,
-    late: bool,
-    parts: [u8; 3],
     retry: bool,
+    clock: Clock,
+    level: f32,
+    slots: [bool; 3],
+    target: Parts,
+    visible: Parts,
+    status: (u8, bool),
 }
 
 fn en(key: u8) -> &'static str {
@@ -45,141 +56,308 @@ fn caption(parts: [u8; 3], name: fn(u8) -> &'static str) -> String {
     labels.join(" / ")
 }
 
-fn beat(frame: u64, origin: u64, rate: u32, bpm: u64) -> u64 {
-    let unit = u64::from(rate) * 60;
-    origin + ((frame - origin) * bpm).div_ceil(unit) * unit / bpm
+fn lane(role: usize, slot: bool) -> String {
+    if slot {
+        format!("stem-{role}-b")
+    } else {
+        format!("stem-{role}")
+    }
+}
+
+fn stop(lane: String, fade_frames: u32) -> Action {
+    Action::Stop {
+        lane,
+        fade_frames,
+        curve: vec![],
+    }
+}
+
+fn play(
+    lane: String,
+    choices: Vec<Choice>,
+    mode: Mode,
+    offset_frames: u64,
+    fade_frames: u32,
+) -> Action {
+    Action::Play {
+        lane,
+        choices,
+        mode,
+        bus: Bus::Music,
+        offset_frames,
+        fade_frames,
+        speed: 1.0,
+        balance: [1.; 2],
+        motion: vec![],
+        bed: None,
+    }
+}
+
+fn stem(
+    role: usize,
+    slot: bool,
+    key: u8,
+    clock: Clock,
+    position: u64,
+    fade: u32,
+    level: f32,
+) -> Action {
+    let name = format!("{}-{}-{role}", clock.section.bank(), key as char);
+    // The default harmony can also use a local stem. Leave headroom
+    // for the three temporarily overlapping attacks and releases.
+    let choices = vec![
+        Choice::new(format!("local-{name}"), 0.20 * level),
+        Choice::new(format!("demo-{name}"), 0.32 * level),
+    ];
+    play(lane(role, slot), choices, Mode::Loop, position, fade)
+}
+
+fn push(plan: &mut Plan, at: u64, cmd: Action) {
+    let batches = &mut plan.batches;
+    match batches.binary_search_by_key(&at, |b| b.at_frame) {
+        Ok(i) => batches[i].actions.push(cmd),
+        Err(i) => batches.insert(
+            i,
+            Batch {
+                at_frame: at,
+                actions: vec![cmd],
+            },
+        ),
+    }
+}
+
+fn clear(plan: &mut Plan, at: u64, fade: u32, cancel_at: Option<u64>) {
+    let lanes = (0..3)
+        .flat_map(|r| [lane(r, false), lane(r, true)])
+        .chain(std::iter::once("bridge".to_owned()));
+    for key in lanes {
+        if let Some(now) = cancel_at {
+            push(plan, now, Action::Cancel { lane: key.clone() });
+        }
+        push(plan, at, stop(key, fade));
+    }
 }
 
 impl Stage {
     fn begin(&mut self, input: &Input) {
-        let prior = self.match_plan.as_ref().map(|m| m.route);
-        self.match_plan = Some(sim::simulate(self.seed, prior));
+        let corpus = self.corpus.get_or_insert_with(sim::Corpus::default);
+        let game = corpus.simulate(self.seed, self.previous);
+        self.previous = Some(game.route);
         self.seed = self.seed.wrapping_add(1);
-        self.began = input.now_ms;
-        self.origin = input.frame;
+        self.start = input.frame;
+        self.end = self.start + u64::from(game.end) * u64::from(input.rate) / 10;
+        self.marks = score::compile(&game.events, game.end, input.rate);
         self.cursor = 0;
-        self.late = false;
+        self.clock = Clock::default();
+        self.level = 1.;
+        self.slots = [false; 3];
+        self.target = INTRO;
+        self.visible = INTRO;
+        self.status = (11, false);
+    }
+
+    fn display(&self) -> Display {
+        let (round, visit) = self.status;
+        let phase = format!("S10 {}-{}", round / 10, round % 10);
+        let detail = if visit {
+            Text::new(format!("{phase} · Scout"), format!("{phase} · 观战"))
+        } else if sim::carousel(round) {
+            Text::new(format!("{phase} · Carousel"), format!("{phase} · 选秀"))
+        } else {
+            Text::new(&phase, &phase)
+        };
+        Display {
+            title: Text::new(
+                caption(self.visible, en),
+                caption(self.visible, rules::name),
+            ),
+            detail,
+            background: "stage".into(),
+        }
+    }
+
+    fn ensemble(&self, plan: &mut Plan, at: u64, rate: u32, fade: u32) {
+        let position = self.clock.position(at - self.start, rate);
+        for (role, &key) in self.target.iter().enumerate() {
+            if key != 0 {
+                push(
+                    plan,
+                    at,
+                    stem(
+                        role,
+                        self.slots[role],
+                        key,
+                        self.clock,
+                        position,
+                        fade,
+                        self.level,
+                    ),
+                );
+            }
+        }
+    }
+
+    fn change(&mut self, s: Swap, plan: &mut Plan, input: &Input, retry: bool) {
+        let from = self.slots[s.role];
+        let old = self.target[s.role];
+        self.target[s.role] = s.key;
+        self.slots[s.role] = s.slot;
+        if retry {
+            return;
+        }
+        // Different physical lanes allow the incoming stem to be audible
+        // before the outgoing stem releases. Both share the same phase.
+        if s.key != 0 {
+            let at = (self.start + s.start).max(input.frame);
+            push(
+                plan,
+                at,
+                stem(
+                    s.role,
+                    s.slot,
+                    s.key,
+                    s.clock,
+                    s.clock.position(at - self.start, input.rate),
+                    s.fade,
+                    self.level,
+                ),
+            );
+        }
+        if old != 0 {
+            push(
+                plan,
+                (self.start + s.sync).max(input.frame),
+                stop(lane(s.role, from), s.fade),
+            );
+        }
+    }
+
+    fn apply(&mut self, mark: Mark, plan: &mut Plan, input: &Input, retry: bool) {
+        match mark.cue {
+            Cue::Round(round, visit) => self.status = (round, visit),
+            Cue::Level(level) => {
+                self.level = level;
+                if !retry {
+                    let at = (self.start + mark.at).max(input.frame);
+                    self.ensemble(plan, at, input.rate, input.rate);
+                }
+            }
+            Cue::Show(role, key) => self.visible[role] = key,
+            Cue::Arrive(keys, round) => {
+                self.visible = keys;
+                self.status = (round, false);
+            }
+            Cue::Change(s) => self.change(s, plan, input, retry),
+            Cue::Cross {
+                bridge,
+                clock,
+                parts,
+            } => {
+                self.clock = clock;
+                if bridge != Bridge::Tempo {
+                    self.level = 1.;
+                }
+                self.slots = [false; 3];
+                self.target = parts;
+                if retry {
+                    return;
+                }
+                let at = (self.start + mark.at).max(input.frame);
+                let fade = if bridge == Bridge::Enter {
+                    input.rate
+                } else {
+                    input.rate / 25
+                };
+                clear(plan, at, fade, None);
+                push(
+                    plan,
+                    at,
+                    play(
+                        "bridge".into(),
+                        vec![Choice::new(bridge.asset(), 0.32)],
+                        Mode::Shot,
+                        0,
+                        0,
+                    ),
+                );
+                self.ensemble(
+                    plan,
+                    (self.start + clock.start).max(at),
+                    input.rate,
+                    input.rate / 50,
+                );
+            }
+        }
     }
 }
 
 impl Soundscape for Stage {
     fn handle(&mut self, input: Input) -> Plan {
         let mut out = Plan::default();
-        if matches!(input.event, Event::Checkpoint) {
-            return out;
+        match input.event {
+            Event::Checkpoint => return out,
+            Event::Unavailable { .. } => {
+                // The host rejected the entire plan, including any stops.
+                // On retry reconstruct all slots at the current playhead.
+                self.retry = true;
+                out.wake_ms = Some(2050);
+                return out;
+            }
+            Event::Open { seed, .. } => self.seed = seed,
+            _ => {}
         }
-        if matches!(input.event, Event::Unavailable { .. }) {
-            self.retry = true;
-            out.wake_ms = Some(2000);
-            return out;
-        }
-        let retry = std::mem::take(&mut self.retry);
-        if let Event::Open { seed, .. } = &input.event {
-            self.seed = *seed;
-        }
-        if matches!(input.event, Event::Open { .. } | Event::Next)
-            || self
-                .match_plan
-                .as_ref()
-                .is_none_or(|p| input.now_ms - self.began >= u64::from(p.end) * 100)
-        {
+        let mut retry = std::mem::take(&mut self.retry);
+        let initial = self.previous.is_none();
+        let begin = initial
+            || input.frame >= self.end
+            || matches!(input.event, Event::Next | Event::Open { .. });
+        let before = (self.status, self.visible);
+        if begin {
+            // Several Next presses can arrive while the device is paused.
+            // Their opening samples are identical. Advance the match seed,
+            // but never stack another copy of a still-unheard intro.
+            let reuse_intro = !initial
+                && !retry
+                && input.frame == self.start
+                && matches!(input.event, Event::Next);
             self.begin(&input);
+            if !initial && !reuse_intro {
+                clear(&mut out, input.frame, input.rate / 8, Some(input.frame));
+            }
+            if !reuse_intro {
+                self.ensemble(&mut out, input.frame, input.rate, input.rate / 8);
+            }
+            retry = false;
         }
-        let plan = self.match_plan.as_ref().unwrap();
-        let elapsed = input.now_ms - self.began;
-        let first = self.cursor == 0;
-        let start = self.cursor;
-        while plan
-            .events
-            .get(self.cursor)
-            .is_some_and(|e| u64::from(e.ds) * 100 <= elapsed)
+        let rate = u64::from(input.rate);
+        // The wake unit is a millisecond. Deliver sub-ms deadlines in
+        // advance; Batch::at_frame still carries their exact sample.
+        while let Some(&mark) = self.marks.get(self.cursor)
+            && self.start + mark.at < input.frame + rate / 1000
         {
             self.cursor += 1;
+            self.apply(mark, &mut out, &input, retry);
         }
-        let due = plan.events.get(self.cursor).map_or(plan.end, |e| e.ds);
-        out.wake_ms = Some((u64::from(due) * 100).saturating_sub(elapsed).max(1));
-        if start == self.cursor && !first && !retry {
-            return out;
+        if retry {
+            // Cancellation is immediate, but a working voice must keep
+            // playing until the replacement can actually start.
+            let sync = self.start + self.clock.beat(input.frame - self.start, input.rate);
+            let next = self
+                .marks
+                .get(self.cursor)
+                .map_or(self.end, |m| self.start + m.at);
+            let at = if sync < next { sync } else { input.frame };
+            clear(&mut out, at, input.rate / 8, Some(input.frame));
+            self.ensemble(&mut out, at, input.rate, input.rate / 8);
         }
-        // A trace can have multiple board observations at the same timestamp.
-        let event = self.cursor.checked_sub(1).map(|i| &plan.events[i]);
-        let late = event.is_some_and(|e| e.late);
-        let parts = event.map_or([0, b'0', 0], |e| e.parts);
-        let round = event.map_or(11, |e| e.round);
-        let scout = event.is_some_and(|e| e.visit);
-        let reset = first || late != self.late;
-        if reset {
-            self.origin = input.frame
+        if begin || retry || before != (self.status, self.visible) {
+            out.display = Some(self.display());
         }
-        let at = beat(
-            input.frame,
-            self.origin,
-            input.rate,
-            if late { 180 } else { 140 },
-        );
-        let mut changes = Vec::new();
-        let mut cancel = Vec::new();
-        for (role, (&prev, key)) in self.parts.iter().zip(parts).enumerate() {
-            if !retry && !reset && key == prev {
-                continue;
-            }
-            let lane = format!("stem-{role}");
-            cancel.push(Action::Cancel { lane: lane.clone() });
-            let fade_frames = if !late && role == 0 {
-                input.rate / 2
-            } else {
-                input.rate
-            };
-            if key == 0 {
-                changes.push(Action::Stop {
-                    lane,
-                    fade_frames,
-                    curve: vec![],
-                });
-            } else {
-                let phase = if late { "late" } else { "early" };
-                let stem = format!("{phase}-{}-{role}", key as char);
-                let mut choices = vec![];
-                if key != b'0' {
-                    choices.push(Choice::new(format!("local-{stem}"), 0.32));
-                }
-                choices.push(Choice::new(format!("demo-{stem}"), 0.32));
-                changes.push(Action::Play {
-                    lane,
-                    choices,
-                    mode: Mode::Loop,
-                    bus: Bus::Music,
-                    offset_frames: at - self.origin,
-                    fade_frames,
-                    speed: 1.0,
-                    balance: [1.; 2],
-                    motion: vec![],
-                    bed: None,
-                });
-            }
-        }
-        if !changes.is_empty() {
-            out.batches.push(Batch {
-                at_frame: input.frame,
-                actions: cancel,
-            });
-            out.batches.push(Batch {
-                at_frame: at,
-                actions: changes,
-            });
-        }
-        self.late = late;
-        self.parts = parts;
-        let phase = format!("S10 {}-{}", round / 10, round % 10);
-        out.display = Some(Display {
-            title: Text::new(caption(parts, en), caption(parts, rules::name)),
-            detail: if scout {
-                Text::new(format!("{phase} · Scout"), format!("{phase} · 观战"))
-            } else {
-                Text::new(&phase, &phase)
-            },
-            background: "stage".into(),
-        });
+        let due = self
+            .marks
+            .get(self.cursor)
+            .map_or(self.end, |m| self.start + m.at);
+        out.wake_ms = Some((due.saturating_sub(input.frame) * 1000 / rate).max(1));
         out
     }
 }
@@ -193,9 +371,5 @@ fn the_title_contains_only_active_stems() {
     assert_eq!(caption(*b"JJJ", en), "Jazz / Jazz / Jazz");
 }
 
-#[test]
-fn frame_clock_is_relative_to_the_phase_not_rounded_blocks() {
-    assert_eq!(beat(2400, 0, 24000, 180), 8000);
-    assert_eq!(beat(9601, 9600, 24000, 140), 9600 + 10285);
-    assert_eq!(beat(71999, 0, 24000, 140), 72000);
-}
+#[cfg(test)]
+mod tests;

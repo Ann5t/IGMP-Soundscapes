@@ -1,0 +1,439 @@
+use super::*;
+use crate::score::Section;
+use igmp_protocol::Settings;
+
+fn input(frame: u64, rate: u32, event: Event) -> Input {
+    Input {
+        now_ms: frame * 1000 / u64::from(rate),
+        frame,
+        rate,
+        event,
+    }
+}
+fn opening(seed: u64) -> Event {
+    Event::Open {
+        seed,
+        settings: Settings::new(),
+        state: None,
+    }
+}
+fn board(ds: u32, round: u8, parts: Parts, late: bool) -> sim::Event {
+    sim::Event {
+        ds,
+        round,
+        parts,
+        late,
+        board: rules::Board::default(),
+        visit: false,
+        gold: 0,
+        level: 1,
+        rolls: 0,
+    }
+}
+fn changes(marks: &[Mark]) -> Vec<Swap> {
+    marks
+        .iter()
+        .filter_map(|m| {
+            if let Cue::Change(s) = m.cue {
+                Some(s)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn integer_sample_clock_is_idempotent_over_hours() {
+    for rate in [24000, 48000] {
+        for (section, bpm) in [
+            (Section::Early, 140),
+            (Section::Late, 180),
+            (Section::Draft, 180),
+        ] {
+            let clock = Clock {
+                start: 791,
+                section,
+            };
+            let unit = 24_000u64 * 60;
+            let stride = u64::from(rate) / 24_000;
+            for beat in 1..=8 * 60 * bpm {
+                let expected = clock.start + (beat * unit).div_ceil(bpm) * stride;
+                assert_eq!(clock.beat(expected - 1, rate), expected);
+                assert_eq!(clock.beat(expected, rate), expected);
+                assert!(clock.beat(expected + 1, rate) > expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_changes_that_reach_the_start_of_a_fade_are_audible() {
+    let rows = [
+        board(0, 11, INTRO, false),
+        board(100, 21, *b"JDD", false),
+        board(150, 21, *b"JAA", false),
+        board(154, 21, *b"JDD", false),
+        board(200, 22, *b"JBB", false),
+        board(211, 22, *b"JDD", false),
+    ];
+    let swaps = changes(&score::compile(&rows, 300, 48000));
+    let keys = |role| {
+        swaps
+            .iter()
+            .filter(|s| s.role == role)
+            .map(|s| s.key)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(0), b"J");
+    assert_eq!(keys(1), b"DBD");
+    assert_eq!(keys(2), b"DBD");
+    for role in [1, 2] {
+        let seq: Vec<_> = swaps.iter().filter(|s| s.role == role).collect();
+        assert!(seq.windows(2).all(|w| w[0].slot != w[1].slot));
+    }
+}
+
+#[test]
+fn next_beat_accounts_for_attack_and_release_without_losing_phase() {
+    for rate in [24000, 48000] {
+        let r = u64::from(rate);
+        let events = [board(0, 11, INTRO, false), board(100, 21, *b"JDD", false)];
+        let swaps = changes(&score::compile(&events, 120, rate));
+        let role = |k| swaps.iter().find(|s| s.role == k).unwrap();
+        let lead = role(0);
+        assert_eq!(lead.start, lead.sync);
+        assert_eq!(lead.fade, rate / 2);
+        assert_eq!(lead.sync, (25 * 60 * r).div_ceil(140));
+        for s in [role(1), role(2)] {
+            assert_eq!(s.fade, rate);
+            assert_eq!(s.sync, (26 * 60 * r).div_ceil(140));
+            assert_eq!(s.start + r / 2, s.sync);
+            assert_eq!(s.clock.position(s.start, rate) + r / 2, s.sync);
+        }
+        let late = changes(&score::compile(
+            &[
+                board(0, 11, INTRO, false),
+                board(100, 42, *b"KKK", true),
+                board(150, 43, *b"PPP", true),
+            ],
+            220,
+            rate,
+        ));
+        assert_eq!(late.len(), 3);
+        assert!(
+            late.iter()
+                .all(|s| s.sync == late[0].sync && s.start + r / 2 == s.sync && s.fade == rate)
+        );
+    }
+}
+
+#[test]
+fn carousel_has_a_marker_and_return_resets_the_downbeat_even_for_equal_parts() {
+    for rate in [24000, 48000] {
+        let r = u64::from(rate);
+        let events = [
+            board(0, 11, INTRO, false),
+            board(100, 21, *b"JDD", false),
+            board(3520, 24, *b"JDD", false),
+            board(3870, 25, *b"JDD", false),
+            board(8050, 34, *b"UPP", false),
+            board(8400, 35, *b"JDD", true),
+        ];
+        let marks = score::compile(&events, 9000, rate);
+        let transitions: Vec<_> = marks
+            .iter()
+            .filter_map(|m| match m.cue {
+                Cue::Cross { clock, bridge, .. } => Some((m.at, clock, bridge)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(transitions.len(), 4);
+        for (j, (cut, clock, bridge)) in transitions.iter().copied().enumerate() {
+            assert_eq!(clock.start - cut, bridge.samples() * r / 24000);
+            if j % 2 == 0 {
+                assert_eq!(bridge, Bridge::Enter);
+                assert_eq!(clock.position(clock.start, rate), 398 * r / 3);
+                assert_eq!(clock.section, Section::Draft);
+            } else {
+                assert_eq!(bridge, Bridge::Return);
+                assert_eq!(clock.position(clock.start, rate), 0);
+                assert_eq!(
+                    clock.section,
+                    if j == 1 {
+                        Section::Early
+                    } else {
+                        Section::Late
+                    }
+                );
+                assert_eq!(transitions[j - 1].1.beat(cut, rate), cut);
+            }
+        }
+    }
+}
+
+fn visit(stage: &mut Stage, frame: u64, event: Event) -> Plan {
+    stage.handle(input(frame, 48000, event))
+}
+
+#[test]
+fn unavailable_batch_rejoins_at_one_offset_with_no_premature_stop() {
+    let mut s = Stage::default();
+    visit(&mut s, 0, opening(3));
+    s.marks = score::compile(
+        &[board(0, 11, INTRO, false), board(100, 21, *b"JDD", false)],
+        400,
+        48000,
+    );
+    let mut frame = 480000;
+    let sent = loop {
+        let p = visit(&mut s, frame, Event::Wake);
+        if !p.batches.is_empty() {
+            break p;
+        }
+        frame += 48 * p.wake_ms.unwrap();
+    };
+    assert!(sent.batches.iter().any(|b| b.at_frame >= frame));
+    let reject = visit(
+        &mut s,
+        frame,
+        Event::Unavailable {
+            lanes: vec!["stem-0-b".into()],
+        },
+    );
+    assert!(reject.batches.is_empty() && reject.display.is_none());
+    frame += 48 * reject.wake_ms.unwrap();
+    let retry = visit(&mut s, frame, Event::Wake);
+    let mut resumed = 0;
+    let sync = Clock::default().beat(frame, 48000);
+    for b in retry.batches {
+        for a in b.actions {
+            match a {
+                Action::Cancel { .. } => assert_eq!(b.at_frame, frame),
+                Action::Stop { .. } => assert_eq!(b.at_frame, sync),
+                Action::Play {
+                    offset_frames,
+                    choices,
+                    ..
+                } => {
+                    assert_eq!((b.at_frame, offset_frames), (sync, sync));
+                    assert!(choices[0].asset.starts_with("local-"));
+                    assert!(choices[1].asset.starts_with("demo-"));
+                    resumed += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(resumed, 3);
+    assert_eq!(retry.display.unwrap().title.en, "Jazz / Disco / Disco");
+}
+
+#[test]
+fn next_match_cancels_every_queued_lane_including_the_bridge() {
+    let mut s = Stage::default();
+    visit(&mut s, 0, opening(3));
+    let previous = s.previous;
+    let cut = s
+        .marks
+        .iter()
+        .find(|m| matches!(m.cue, Cue::Cross { .. }))
+        .unwrap()
+        .at;
+    let mut frame = 0;
+    while frame < cut - 48 {
+        let p = visit(&mut s, frame, Event::Wake);
+        frame += 48 * p.wake_ms.unwrap();
+    }
+    let bridge = visit(&mut s, frame, Event::Wake);
+    assert!(bridge.batches.len() >= 2);
+    let pending = bridge.batches.last().unwrap().at_frame;
+    assert!(pending > frame + 4800);
+    let before = s.cursor;
+    assert_eq!(visit(&mut s, frame, Event::Checkpoint), Plan::default());
+    assert_eq!(before, s.cursor);
+    frame += 4800;
+    let next = visit(&mut s, frame, Event::Next);
+    assert_ne!(s.previous, previous);
+    assert_eq!(next.batches.len(), 1);
+    assert_eq!(next.batches[0].at_frame, frame);
+    let mut cancelled = vec![];
+    let mut played = vec![];
+    for a in &next.batches[0].actions {
+        match a {
+            Action::Cancel { lane } => cancelled.push(lane.clone()),
+            Action::Play {
+                offset_frames,
+                choices,
+                ..
+            } => {
+                assert_eq!(*offset_frames, 0);
+                played.push(choices.last().unwrap().asset.as_str());
+            }
+            _ => {}
+        }
+    }
+    assert!(cancelled.contains(&"bridge".into()));
+    assert_eq!(cancelled.len(), 7);
+    assert_eq!(played, ["demo-early-0-1"]);
+    assert_eq!(next.display.unwrap().title.zh, "序曲");
+}
+
+#[test]
+fn no_polling_and_no_lane_starts_in_the_past_even_at_an_odd_open_frame() {
+    for seed in 0..72 {
+        for rate in [24000, 48000] {
+            let mut stage = Stage::default();
+            let mut frame = 487;
+            let mut plan = stage.handle(input(frame, rate, opening(seed)));
+            let end = stage.end;
+            let mut wakes = 0;
+            while frame < end {
+                assert!(
+                    plan.batches
+                        .windows(2)
+                        .all(|w| w[0].at_frame < w[1].at_frame)
+                );
+                for b in &plan.batches {
+                    assert!(b.at_frame >= frame && b.at_frame < end);
+                    assert!(!b.actions.is_empty());
+                }
+                let wait = plan.wake_ms.unwrap();
+                assert!((1..=86400000).contains(&wait));
+                frame += wait * u64::from(rate) / 1000;
+                plan = stage.handle(input(frame, rate, Event::Wake));
+                wakes += 1;
+                assert!(wakes < 200);
+            }
+            assert_eq!(frame, end);
+            assert_eq!(plan.display.unwrap().title.en, "Intro");
+        }
+    }
+}
+
+#[test]
+fn level_changes_reuse_the_same_phase_and_wait_for_an_in_progress_swap() {
+    let mut stage = Stage::default();
+    visit(&mut stage, 0, opening(2));
+    let events = [
+        board(0, 11, INTRO, false),
+        board(500, 22, *b"JDD", false),
+        board(810, 22, *b"JBB", false), // crossfade spans the nominal 32 s change
+        board(1120, 23, *b"JBB", false),
+    ];
+    stage.marks = score::compile(&events, 1300, 48000);
+    let levels: Vec<_> = stage
+        .marks
+        .iter()
+        .filter_map(|m| match m.cue {
+            Cue::Level(x) => Some((m.at, x)),
+            _ => None,
+        })
+        .collect();
+    let last_swap = changes(&stage.marks)
+        .into_iter()
+        .map(|s| s.sync + u64::from(s.fade))
+        .max()
+        .unwrap();
+    assert_eq!(levels, [(last_swap, 0.76736), (117 * 48000, 1.)]);
+    for (at, gain) in levels {
+        let mut frame = stage.marks[stage.cursor].at;
+        while frame < at {
+            visit(&mut stage, frame, Event::Wake);
+            frame = stage.marks[stage.cursor].at;
+        }
+        let plan = visit(&mut stage, frame, Event::Wake);
+        assert!(plan.display.is_none());
+        assert_eq!(plan.batches.len(), 1);
+        let batch = &plan.batches[0];
+        assert_eq!(batch.at_frame, at);
+        assert_eq!(batch.actions.len(), 3);
+        for action in &batch.actions {
+            let Action::Play {
+                choices,
+                offset_frames,
+                fade_frames,
+                ..
+            } = action
+            else {
+                panic!()
+            };
+            assert_eq!(*offset_frames, at);
+            assert_eq!(*fade_frames, 48000);
+            assert_eq!(choices[1].gain, 0.32 * gain);
+        }
+    }
+}
+
+#[test]
+fn phase_ramps_do_not_collide_with_an_edit_a_bridge_or_the_next_match() {
+    let corpus = sim::Corpus::default();
+    for seed in 0..512 {
+        let p = corpus.simulate(seed, None);
+        let marks = score::compile(&p.events, p.end, 24000);
+        let mut busy = 0;
+        let mut level_end = 0;
+        for m in marks {
+            match m.cue {
+                Cue::Level(gain) => {
+                    assert!((0.7..=1.).contains(&gain));
+                    assert!(m.at >= busy.max(level_end));
+                    level_end = m.at + 24000;
+                }
+                Cue::Change(s) => {
+                    assert!(m.at >= level_end);
+                    busy = busy.max(s.sync + u64::from(s.fade));
+                }
+                Cue::Cross { clock, .. } => {
+                    assert!(m.at >= level_end);
+                    busy = busy.max(clock.start + 480);
+                }
+                _ => {}
+            }
+        }
+        assert!(level_end <= u64::from(p.end) * 2400);
+    }
+}
+
+#[test]
+fn both_render_rates_share_every_source_sample_boundary() {
+    let corpus = sim::Corpus::default();
+    for seed in 0..128 {
+        let p = corpus.simulate(seed, None);
+        let low = score::compile(&p.events, p.end, 24000);
+        let high = score::compile(&p.events, p.end, 48000);
+        assert_eq!(low.len(), high.len());
+        for (a, b) in low.iter().zip(high.iter()) {
+            assert_eq!(2 * a.at, b.at, "seed {seed}, {:?} vs {:?}", a.cue, b.cue);
+            match (a.cue, b.cue) {
+                (Cue::Change(x), Cue::Change(y)) => {
+                    assert_eq!(2 * x.start, y.start);
+                    assert_eq!(2 * x.sync, y.sync);
+                    assert_eq!(
+                        2 * x.clock.position(x.start, 24000),
+                        y.clock.position(y.start, 48000)
+                    );
+                }
+                (Cue::Cross { clock: x, .. }, Cue::Cross { clock: y, .. }) => {
+                    assert_eq!(2 * x.start, y.start)
+                }
+                (x, y) => assert_eq!(std::mem::discriminant(&x), std::mem::discriminant(&y)),
+            }
+        }
+    }
+}
+#[test]
+fn repeated_next_at_the_paused_frame_keeps_only_one_intro() {
+    let mut stage = Stage::default();
+    visit(&mut stage, 0, opening(7));
+    let first = visit(&mut stage, 9801, Event::Next);
+    assert_eq!(first.batches.len(), 1);
+    let seed = stage.seed;
+    for _ in 0..50 {
+        let next = visit(&mut stage, 9801, Event::Next);
+        assert!(next.batches.is_empty());
+        assert_eq!(next.display.unwrap().title.en, "Intro");
+    }
+    assert_eq!(stage.seed, seed + 50);
+    assert_eq!(stage.start, 9801);
+    assert_eq!(stage.target, INTRO);
+}

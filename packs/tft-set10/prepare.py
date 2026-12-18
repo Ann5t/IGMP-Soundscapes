@@ -6,7 +6,7 @@ def prepare(build):
         key = path.stem
         build.audio(key, path, "pcm")
         build.preload.append(key)
-        if "-0-" not in key:
+        if not key.startswith("demo-bridge-"):
             stem = key.removeprefix("demo-")
             build.assets[f"local-{stem}"] = {
                 "format": "pcm", "source": {"type": "import", "name": f"{stem}.pcm"}

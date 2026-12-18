@@ -1,0 +1,196 @@
+//! Measure the simulation or audit an ordered transcript without audio.
+use igmp_stage::{
+    rules::{Board, Mix, Parts, ROLES, grade},
+    sim::{Corpus, carousel},
+};
+use std::{
+    collections::HashSet,
+    io::{self, BufRead},
+};
+
+fn label(parts: Parts) -> String {
+    parts
+        .map(|k| if k == 0 { '-' } else { k as char })
+        .into_iter()
+        .collect()
+}
+
+fn parse_board(s: &str) -> Option<Board> {
+    let mut bytes = s.as_bytes();
+    let mut seen = [false; 26];
+    while let Some((&key, rest)) = bytes.split_first() {
+        if !ROLES.iter().any(|r| r.contains(&key)) || seen[(key - b'A') as usize] {
+            return None;
+        }
+        seen[(key - b'A') as usize] = true;
+        bytes = match rest {
+            [b'1', b'0', rest @ ..] | [b'1'..=b'9', rest @ ..] => rest,
+            _ => return None,
+        };
+    }
+    (!s.is_empty()).then(|| Board::parse(s))
+}
+
+// Input is grouped, time-ordered and has no reference labels. First column
+// is the ordinary assignment. Other columns are possibilities, never hits.
+fn boards() -> Result<(), String> {
+    let mut mix = Mix::default();
+    let mut last = None;
+    for (idx, row) in io::stdin().lock().lines().enumerate() {
+        let row = row.map_err(|err| err.to_string())?;
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let invalid = || {
+            format!(
+                "row {}: expected game ds round board round|edit early|late",
+                idx + 1
+            )
+        };
+        let [game, ds, round, board, kind, bank] = fields.as_slice() else {
+            return Err(invalid());
+        };
+        let game = game.parse::<u32>().map_err(|_| invalid())?;
+        let ds = ds.parse::<u32>().map_err(|_| invalid())?;
+        let round = round.parse::<u8>().map_err(|_| invalid())?;
+        let board = parse_board(board).ok_or_else(invalid)?;
+        if !matches!(*kind, "round" | "edit")
+            || !matches!(*bank, "early" | "late")
+            || !(11..=77).contains(&round)
+            || !(1..=7).contains(&(round % 10))
+            || carousel(round)
+            || (round < 21 && round > 14)
+        {
+            return Err(invalid());
+        }
+        if let Some((g, t, r)) = last {
+            if game < g || (game == g && (ds < t || round < r)) {
+                return Err(format!("row {}: out of order", idx + 1));
+            }
+            if game != g {
+                mix = Mix::default();
+            }
+        }
+        last = Some((game, ds, round));
+        let parts = mix.update(board, round / 10);
+        let show = |p| label(board.audible(p, *bank == "late"));
+        let mut options = vec![show(parts)];
+        if round > 21 && *kind == "round" {
+            for k in mix.pairs() {
+                options.push(show(mix.alternative(k, false)));
+                let brief = show(mix.alternative(k, true));
+                if grade(k, board.count(k)) > 0 && !options.contains(&brief) {
+                    options.push(brief);
+                }
+            }
+        }
+        println!("{}", options.join(" "));
+    }
+    Ok(())
+}
+
+fn active(board: Board) -> u32 {
+    (b'A'..=b'Z')
+        .filter(|&k| grade(k, board.count(k)) > 0)
+        .fold(0, |mask, k| mask | (1 << (k - b'A')))
+}
+
+fn stats(count: u64) {
+    let c = Corpus::default();
+    let mut paths = HashSet::new();
+    let mut durations = Vec::new();
+    let mut rolls = Vec::new();
+    let mut active_count = 0;
+    let mut changes = 0;
+    let mut visits = 0;
+    let mut boards = HashSet::new();
+    let mut endings = HashSet::new();
+    let mut continuations = 0;
+    let mut comparisons = 0;
+    let mut home_matches = 0;
+    let mut drafts = 0;
+    for seed in 0..count {
+        let plan = c.simulate(seed, None);
+        let mut path = Vec::new();
+        let mut last_draft = None;
+        let mut home_chord = 0;
+        let mut mid = [None; 5];
+        for e in &plan.events {
+            if e.visit {
+                visits += 1;
+                continue;
+            }
+            if carousel(e.round) {
+                if last_draft.is_some_and(|(r, _)| r == e.round) {
+                    continue;
+                }
+                if let Some((_, chord)) = last_draft {
+                    continuations += u64::from(chord == e.parts[1]);
+                    comparisons += 1;
+                }
+                home_matches += u64::from(home_chord == e.parts[1]);
+                drafts += 1;
+                last_draft = Some((e.round, e.parts[1]));
+                continue;
+            }
+            home_chord = e.parts[1];
+            if path.last() != Some(&e.board) {
+                path.push(e.board);
+            }
+            if let Some(j) = [41, 42, 43, 45, 46].iter().position(|r| *r == e.round) {
+                mid[j] = Some(active(e.board));
+            }
+            boards.insert(e.board);
+        }
+        let mid = mid.map(Option::unwrap);
+        active_count += mid.iter().map(|b| u64::from(b.count_ones())).sum::<u64>();
+        changes += mid.windows(2).filter(|w| w[0] != w[1]).count() as u64;
+        endings.insert(*path.last().unwrap());
+        paths.insert(path);
+        durations.push(plan.end);
+        rolls.push(u32::from(plan.events.last().unwrap().rolls));
+    }
+    let percentiles = |mut x: Vec<u32>| {
+        x.sort_unstable();
+        [10, 50, 90].map(|p| x[p * (x.len() - 1) / 100])
+    };
+    let mean_rolls = rolls.iter().map(|&a| u64::from(a)).sum::<u64>() as f64 / count as f64;
+    println!(
+        "seeds={count} paths={} boards={} end_boards={} visits={visits} duration_ds={:?} rolls={:?} mean_rolls={mean_rolls:.4}",
+        paths.len(),
+        boards.len(),
+        endings.len(),
+        percentiles(durations),
+        percentiles(rolls)
+    );
+    println!(
+        "mean_active={:.5} changed={changes}/{} carousel_continued={continuations}/{comparisons} carousel_home={home_matches}/{drafts}",
+        active_count as f64 / (5 * count) as f64,
+        4 * count
+    );
+}
+
+fn main() -> Result<(), String> {
+    match std::env::args().nth(1).as_deref() {
+        Some("boards") => return boards(),
+        Some(n) => stats(
+            n.parse::<u64>()
+                .ok()
+                .filter(|&v| v > 0)
+                .ok_or("expected a non-zero seed count")?,
+        ),
+        None => stats(10_000),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_malformed_or_repeated_trait_counts() {
+        for row in ["", "A0", "Z1", "C2C3", "B1D", "H11", "B03", "H3!"] {
+            assert!(parse_board(row).is_none(), "{row}");
+        }
+        assert_eq!(parse_board("H10P1"), Some(Board::parse("H10P1")));
+        assert_eq!(active(Board::parse("A1C3E1H3")).count_ones(), 2);
+    }
+}
