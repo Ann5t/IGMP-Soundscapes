@@ -1,0 +1,231 @@
+{
+  "id": "minecraft-java",
+  "revision": 1,
+  "title": {
+    "en": "Minecraft Java",
+    "zh": "Minecraft Java 版"
+  },
+  "required": [
+    "wasm-1",
+    "frames-1",
+    "loops-1",
+    "objects-1",
+    "motion-1",
+    "bed-1"
+  ],
+  "optional": [
+    "art-1",
+    "imports-1"
+  ],
+  "notice": {
+    "version": 1,
+    "text": {
+      "en": "Unofficial soundscape. Check the Minecraft EULA and Usage Guidelines. Only use media you have permission to play. When online, IGMP can fetch selected audio directly from resources.download.minecraft.net. No game recordings are included in this library.",
+      "zh": "非官方声景。请阅读 Minecraft 最终用户许可协议与使用指南，确认你有权使用相关音频。联网时，IGMP 会从 resources.download.minecraft.net 按需获取所选版本的音频。声景库不包含游戏录音。"
+    },
+    "links": [
+      "https://www.minecraft.net/en-us/eula",
+      "https://www.minecraft.net/en-us/usage-guidelines"
+    ]
+  },
+  "save_version": 1,
+  "reads": [
+    1
+  ],
+  "next": {
+    "en": "Next track",
+    "zh": "下一首"
+  },
+  "settings": [
+    {
+      "key": "version",
+      "label": {
+        "en": "Version",
+        "zh": "版本"
+      },
+      "values": [
+        {
+          "value": "0",
+          "label": {
+            "en": "26.4–26.4.1",
+            "zh": "26.4–26.4.1"
+          }
+        },
+        {
+          "value": "1",
+          "label": {
+            "en": "26.3",
+            "zh": "26.3"
+          }
+        },
+        {
+          "value": "2",
+          "label": {
+            "en": "26.2",
+            "zh": "26.2"
+          }
+        },
+        {
+          "value": "3",
+          "label": {
+            "en": "26.1–26.1.2",
+            "zh": "26.1–26.1.2"
+          }
+        },
+        {
+          "value": "9",
+          "label": {
+            "en": "1.21.11",
+            "zh": "1.21.11"
+          }
+        },
+        {
+          "value": "4",
+          "label": {
+            "en": "1.21.6–10",
+            "zh": "1.21.6–10"
+          }
+        },
+        {
+          "value": "5",
+          "label": {
+            "en": "1.21.5",
+            "zh": "1.21.5"
+          }
+        },
+        {
+          "value": "10",
+          "label": {
+            "en": "1.21.4",
+            "zh": "1.21.4"
+          }
+        },
+        {
+          "value": "6",
+          "label": {
+            "en": "1.21.2–3",
+            "zh": "1.21.2–3"
+          }
+        },
+        {
+          "value": "7",
+          "label": {
+            "en": "1.21–1.21.1",
+            "zh": "1.21–1.21.1"
+          }
+        },
+        {
+          "value": "8",
+          "label": {
+            "en": "1.20.5–6",
+            "zh": "1.20.5–6"
+          }
+        },
+        {
+          "value": "11",
+          "label": {
+            "en": "1.20–1.20.4",
+            "zh": "1.20–1.20.4"
+          }
+        }
+      ]
+    },
+    {
+      "key": "scene",
+      "label": {
+        "en": "Location",
+        "zh": "地点"
+      },
+      "values": [
+        {
+          "value": "0",
+          "label": {
+            "en": "Auto",
+            "zh": "自动漫游"
+          }
+        },
+        {
+          "value": "1",
+          "label": {
+            "en": "Game",
+            "zh": "普通游戏"
+          }
+        },
+        {
+          "value": "2",
+          "label": {
+            "en": "Menu",
+            "zh": "菜单"
+          }
+        },
+        {
+          "value": "3",
+          "label": {
+            "en": "Forest",
+            "zh": "森林"
+          }
+        },
+        {
+          "value": "4",
+          "label": {
+            "en": "Lush caves",
+            "zh": "繁茂洞穴"
+          }
+        }
+      ]
+    },
+    {
+      "key": "interval",
+      "label": {
+        "en": "Interval",
+        "zh": "间隔"
+      },
+      "values": [
+        {
+          "value": "0",
+          "label": {
+            "en": "Original",
+            "zh": "原版间隔"
+          }
+        },
+        {
+          "value": "1",
+          "label": {
+            "en": "Frequent",
+            "zh": "较频繁"
+          }
+        },
+        {
+          "value": "2",
+          "label": {
+            "en": "5 seconds",
+            "zh": "5 秒"
+          }
+        }
+      ]
+    },
+    {
+      "key": "nature",
+      "label": {
+        "en": "Nature",
+        "zh": "环境音"
+      },
+      "values": [
+        {
+          "value": "on",
+          "label": {
+            "en": "On",
+            "zh": "开"
+          }
+        },
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "zh": "关"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -15,6 +15,7 @@ pub struct Stage {
     origin: u64,
     late: bool,
     parts: [u8; 3],
+    retry: bool,
 }
 
 fn en(key: u8) -> &'static str {
@@ -58,6 +59,12 @@ impl Soundscape for Stage {
         if matches!(input.event, Event::Checkpoint) {
             return out;
         }
+        if matches!(input.event, Event::Unavailable { .. }) {
+            self.retry = true;
+            out.wake_ms = Some(2000);
+            return out;
+        }
+        let retry = std::mem::take(&mut self.retry);
         if let Event::Open { seed, .. } = &input.event {
             self.seed = *seed;
         }
@@ -82,7 +89,7 @@ impl Soundscape for Stage {
         }
         let due = plan.events.get(self.cursor).map_or(plan.end, |e| e.ds);
         out.wake_ms = Some((u64::from(due) * 100).saturating_sub(elapsed).max(1));
-        if start == self.cursor && !first {
+        if start == self.cursor && !first && !retry {
             return out;
         }
         // A trace can have multiple board observations at the same timestamp.
@@ -104,7 +111,7 @@ impl Soundscape for Stage {
         let mut changes = Vec::new();
         let mut cancel = Vec::new();
         for (role, (&prev, key)) in self.parts.iter().zip(parts).enumerate() {
-            if !reset && key == prev {
+            if !retry && !reset && key == prev {
                 continue;
             }
             let lane = format!("stem-{role}");

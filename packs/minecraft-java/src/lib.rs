@@ -102,6 +102,15 @@ fn shot(rules: Rules, kind: u8, balance: [f32; 2], motion: Vec<[f32; 2]>) -> Act
     };
     for c in &mut choices {
         c.gain = (volume * c.gain).clamp(0., 1.) * 0.23;
+        c.trim = Some(Trim {
+            ceiling: match kind {
+                THUNDER | IMPACT | ambient::CAVE => 0.085,
+                FIRE | WATER => 0.06,
+                _ => 0.08,
+            },
+            attack_ms: 3,
+            release_ms: 15,
+        });
     }
     choices.push(Choice::new(format!("preview-{kind}"), 1.));
     let speed = match kind {
@@ -175,6 +184,16 @@ impl Soundscape for Landscape {
             fastrand::seed(*seed);
             self.world = Some(World::restore(state.as_deref(), *seed));
         }
+        if let Event::Unavailable { lanes } = &input.event {
+            if lanes.iter().any(|v| v == "music") {
+                self.next = Some(now + 2000);
+            }
+            if lanes.iter().any(|v| v == "rain") {
+                self.rain = 0;
+            }
+            plan.wake_ms = Some(2000);
+            return plan;
+        }
         let world = self.world.as_mut().expect("open first");
         if let Event::Open { settings, .. } | Event::Change { settings } = &input.event {
             self.rules = Rules::from_settings(settings);
@@ -193,6 +212,12 @@ impl Soundscape for Landscape {
                 }
             }
             plan.prepare = self.rules.prepare(self.nature);
+            let n = if self.nature { local::LAST } else { 0 };
+            let backups = [1, 2]
+                .into_iter()
+                .chain(RAIN..=n)
+                .map(|k| format!("preview-{k}"));
+            plan.prepare.splice(..0, backups);
         }
         let place = world.environment(now, self.rules);
         let checkpoint = matches!(input.event, Event::Checkpoint);

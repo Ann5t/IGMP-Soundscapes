@@ -1,0 +1,20 @@
+{
+  "id": "probe",
+  "revision": 1,
+  "title": {
+    "en": "Test tones",
+    "zh": "测试声景"
+  },
+  "required": [
+    "wasm-1"
+  ],
+  "optional": [],
+  "notice": null,
+  "save_version": 0,
+  "reads": [],
+  "next": {
+    "en": "Next",
+    "zh": "下一个"
+  },
+  "settings": []
+}
