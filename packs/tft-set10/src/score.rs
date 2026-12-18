@@ -55,6 +55,37 @@ impl Bridge {
             Self::Tempo => 32902,
         }
     }
+
+    /// Outgoing gain sampled on the old bank. The tempo bridge is
+    /// immediate, but the early instruments still ring for about a second.
+    pub(crate) fn release(self, rate: u32) -> (u32, &'static [f32]) {
+        match self {
+            Self::Enter => (rate * 9 / 10, &[1., 0.73, 0.39, 0.15, 0.]),
+            Self::Return => (rate / 100, &[]),
+            Self::Tempo => (rate, &[1., 0.86, 0.50, 0.14, 0.]),
+        }
+    }
+
+    /// API 1 samples the stereo envelope every 50 ms. Preserve the centre
+    /// image. A replacement during the pickup continues at the current gain.
+    pub(crate) fn pickup(self, elapsed: u64, rate: u32) -> Vec<[f32; 2]> {
+        let (steps, initial) = match self {
+            Self::Tempo => (20, 0.5),
+            Self::Enter => (24, 0.5),
+            Self::Return => (30, 0.65),
+        };
+        let stride = u64::from(rate) / 20;
+        if elapsed >= steps * stride {
+            return Vec::new();
+        }
+        let frames = (steps * stride) as f32;
+        (0..=steps - elapsed / stride)
+            .map(|i| {
+                let x = ((elapsed + stride * i) as f32 / frames).min(1.);
+                [initial + (1. - initial) * x; 2]
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -102,7 +133,9 @@ impl Clock {
                 self.beat(at.saturating_sub(9 * r / 5), rate),
                 Bridge::Return,
             ),
-            _ => (at, Bridge::Tempo),
+            // A loss on the board is immediate in the bank. The bridge
+            // follows the first non-positive HP reading by about 0.2 s.
+            _ => (at + r / 5, Bridge::Tempo),
         };
         let start = cut + bridge.samples() * r / 24000;
         (cut, bridge, Clock { section: to, start })
@@ -304,6 +337,7 @@ pub(crate) fn compile(events: &[Event], end: u32, rate: u32) -> Vec<Mark> {
         let section = Section::of(e);
         if section != phrase.clock.section {
             let (cut, bridge, clock) = phrase.clock.handoff(at, section, rate);
+            let carried = (bridge == Bridge::Return).then_some(phrase.base);
             phrase.finish(cut, &mut marks);
             // Coalesce board changes inside the bridge. The incoming
             // downbeat should play and display the latest available view.
@@ -312,19 +346,30 @@ pub(crate) fn compile(events: &[Event], end: u32, rate: u32) -> Vec<Mark> {
             {
                 e = next;
             }
+            // On the way in, the first beat already uses the selection.
+            // On the way out, the selected band plays the start of the
+            // destination bank before the home switches take effect.
+            let parts = carried.unwrap_or(e.parts);
             marks.push(Mark {
                 at: cut,
                 cue: Cue::Cross {
                     bridge,
                     clock,
-                    parts: e.parts,
+                    parts,
                 },
             });
             marks.push(Mark {
                 at: clock.start,
-                cue: Cue::Arrive(e.parts, e.round, e.visit),
+                cue: Cue::Arrive(parts, e.round, e.visit),
             });
-            phrase = Phrase::new(clock, e.parts);
+            phrase = Phrase::new(clock, parts);
+            if carried.is_some() {
+                // The label changes *before* the new downbeat. Include
+                // half a draft beat of extra settling time inferred from
+                // the observed handoffs. A later edit supersedes the label.
+                let request = (at + u64::from(rate) / 6).max(frame(e.ds));
+                phrase.edit(request, e.parts, rate);
+            }
         } else {
             if status != (e.round, e.visit) {
                 marks.push(Mark {

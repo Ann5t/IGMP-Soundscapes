@@ -4,11 +4,10 @@ use super::rules::{Board, INTRO, Mix, Parts};
 use fastrand::Rng;
 
 const ROUTES: &str = include_str!("../rules/routes.txt");
-const SHOPS: &str = include_str!("../rules/shops.txt");
+const PLAYERS: &str = include_str!("../rules/players.txt");
 const PANELS: &str = include_str!("../rules/panels.txt");
-// Onset of the tempo bridge (first sustained late anchor less its lead-in).
-// A change during a carousel takes effect directly on returning to the board.
-const UPGRADE_DS: [u32; 9] = [13931, 12100, 15451, 12710, 14428, 12521, 8809, 11071, 13081];
+#[cfg(test)]
+const SHOPS: &str = include_str!("../rules/shops.txt");
 
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
@@ -31,6 +30,7 @@ pub struct Plan {
     pub events: Vec<Event>,
     pub end: u32,
     pub route: usize,
+    pub free_rolls: u16,
 }
 
 fn index(rng: &mut Rng, len: usize) -> usize {
@@ -51,11 +51,11 @@ enum Edit {
     Board(Board),
     Move(Board),
     Restore,
-    Shop(Board),
     Watch(Option<Board>),
     Guest(Board),
-    Roll,
-    Late,
+    Roll(u16),
+    Experience,
+    Knockout,
 }
 
 fn parse_route(line: &'static str) -> Vec<Round> {
@@ -117,11 +117,7 @@ const SHOP_ROUNDS: [u8; 5] = [41, 42, 43, 45, 46];
 
 #[derive(Clone)]
 struct Shop {
-    rolls: Vec<u32>,
     boards: [Board; 5],
-    // The shop counts omit dormant traits. Only replace them when the
-    // complete lock-in panel is visible. No fabricated single-trait edits.
-    panels: [Option<(u32, Board)>; 5],
     observed: Vec<(u8, u32, Edit)>,
 }
 
@@ -130,15 +126,12 @@ impl Shop {
         self.observed.first().is_some_and(|x| x.0 < 41)
     }
 
-    fn last_round(&self) -> Option<u8> {
-        self.observed.last().map(|x| x.0).filter(|&r| r >= 47)
+    fn last_round(&self) -> u8 {
+        self.observed.last().unwrap().0
     }
 
     fn before_draft(&self, id: u8) -> Option<Board> {
-        if id == 44 {
-            return self.panels[2].map(|(_, b)| b);
-        }
-        if id > 44 && self.last_round().is_none_or(|end| end <= id) {
+        if self.last_round() <= id {
             return None;
         }
         self.observed.iter().rev().find_map(|&(r, _, e)| match e {
@@ -150,32 +143,18 @@ impl Shop {
     fn follow(&mut self, next: &Shop, i: usize) {
         let keep = SHOP_ROUNDS[i];
         self.boards[i + 1..].copy_from_slice(&next.boards[i + 1..]);
-        self.panels[i + 1..].copy_from_slice(&next.panels[i + 1..]);
         self.observed.retain(|x| x.0 <= keep);
         self.observed
             .extend(next.observed.iter().copied().filter(|x| x.0 > keep));
     }
 }
 
-fn parse_shop(row: &str, observations: &str) -> Shop {
-    let mut seq = row.split_ascii_whitespace();
-    let times = seq.next().unwrap();
-    let rolls = if times == "-" {
-        Vec::new()
-    } else {
-        times
-            .split(',')
-            .map(|s| s.parse::<u32>().unwrap() * 10)
-            .collect()
-    };
+fn parse_shop(observations: &str) -> Shop {
     let mut shop = Shop {
-        rolls,
-        boards: std::array::from_fn(|_| Board::parse(seq.next().unwrap())),
-        panels: [None; 5],
+        boards: [Board::default(); 5],
         observed: vec![],
     };
-    // One numbered block per shop. The other tables use the same
-    // tenths-of-a-second clock, but these offsets start at each round.
+    // One numbered block per shop. Offsets start at each round.
     for line in observations.lines().skip(1) {
         let mut words = line.split_ascii_whitespace();
         let Some(round) = words.next() else { continue };
@@ -190,8 +169,7 @@ fn parse_shop(row: &str, observations: &str) -> Shop {
             } else {
                 let board = Board::parse(key);
                 if let Some(i) = SHOP_ROUNDS.iter().position(|&r| r == id) {
-                    shop.panels[i] = Some((ds, board));
-                    continue;
+                    shop.boards[i] = board;
                 }
                 Edit::Board(board)
             };
@@ -199,6 +177,80 @@ fn parse_shop(row: &str, observations: &str) -> Shop {
         }
     }
     shop
+}
+
+/// Game time is relative to each round. The first loss and the duration
+/// of that fight form one observation, even when other rounds are resampled.
+#[derive(Clone, Copy, Debug)]
+struct Knockout {
+    round: u8,
+    offset: u32,
+    duration: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Funds {
+    level: u8,
+    xp: u16,
+    gold: u16,
+}
+
+struct Player {
+    first_out: Option<Knockout>,
+    finish: (u8, u32),
+    funds: Funds,
+    actions: Vec<(u32, Edit)>,
+}
+
+fn parse_player(row: &str) -> Player {
+    let mut words = row.split_ascii_whitespace();
+    let triple = |s: &str| {
+        let mut it = s.split(':').map(|v| v.parse::<u32>().unwrap());
+        let values: [_; 3] = std::array::from_fn(|_| it.next().unwrap());
+        assert!(it.next().is_none());
+        values
+    };
+    let first = words.next().unwrap();
+    let first_out = (first != "-").then(|| {
+        let [round, offset, duration] = triple(first);
+        Knockout {
+            round: round.try_into().unwrap(),
+            offset,
+            duration,
+        }
+    });
+    let (id, time) = words.next().unwrap().split_once(':').unwrap();
+    let [level, xp, gold] = triple(words.next().unwrap());
+    let funds = Funds {
+        level: level.try_into().unwrap(),
+        xp: xp.try_into().unwrap(),
+        gold: gold.try_into().unwrap(),
+    };
+    let actions = words
+        .map(|word| {
+            let (ds, cost) = word.split_once(':').unwrap_or((word, "2"));
+            let edit = match cost {
+                "xp" => Edit::Experience,
+                amount => Edit::Roll(amount.parse().unwrap()),
+            };
+            (ds.parse().unwrap(), edit)
+        })
+        .collect();
+    Player {
+        first_out,
+        finish: (id.parse().unwrap(), time.parse().unwrap()),
+        funds,
+        actions,
+    }
+}
+
+struct Strategy<'a> {
+    opening: usize,
+    shop: Option<Shop>,
+    // The order of operations in 4-1 belongs to the opening shop.
+    // After a pivot the last donor owns the rest of the lobby clock.
+    player: &'a Player,
+    lobby: &'a Player,
 }
 
 struct Scenario {
@@ -214,17 +266,15 @@ pub struct Corpus {
     shops: Vec<Shop>,
     scenarios: Vec<Scenario>,
     drafts: Vec<Vec<(Board, u8)>>,
-    join: usize,
+    players: Vec<Player>,
+    longest: usize,
 }
 
 impl Default for Corpus {
     fn default() -> Self {
         let routes: Vec<_> = ROUTES.lines().map(parse_route).collect();
-        let shops: Vec<_> = SHOPS
-            .lines()
-            .zip(PANELS.split('>').skip(1))
-            .map(|(s, p)| parse_shop(s, p))
-            .collect();
+        let shops: Vec<_> = PANELS.split('>').skip(1).map(parse_shop).collect();
+        let players: Vec<_> = PLAYERS.lines().map(parse_player).collect();
         let pos = |id| routes[0].iter().position(|r| r.id == id).unwrap();
         let pivot = pos(41);
         let mut scenarios: Vec<_> = (0..routes.len())
@@ -251,8 +301,8 @@ impl Default for Corpus {
         }
         // A carousel can feature any participant. Index whole boards by
         // round once; do not reach into a later turn or a spectator view.
-        let longest = routes.iter().max_by_key(|r| r.len()).unwrap();
-        let drafts = longest
+        let longest = (0..routes.len()).max_by_key(|&i| routes[i].len()).unwrap();
+        let drafts = routes[longest]
             .iter()
             .enumerate()
             .map(|(j, round)| {
@@ -269,7 +319,8 @@ impl Default for Corpus {
             .collect();
         Self {
             drafts,
-            join: pos(47),
+            players,
+            longest,
             routes,
             shops,
             scenarios,
@@ -287,7 +338,7 @@ fn draw<T: Copy>(rng: &mut Rng, choices: impl Iterator<Item = T> + Clone) -> Opt
 }
 
 impl Corpus {
-    fn strategy(&self, rng: &mut Rng, prior: Option<usize>) -> (usize, Shop, bool) {
+    fn strategy(&self, rng: &mut Rng, prior: Option<usize>) -> Strategy<'_> {
         let available = |&j: &usize| Some(j) != prior;
         let option = draw(
             rng,
@@ -297,32 +348,37 @@ impl Corpus {
         )
         .unwrap();
         let opening = draw(rng, option.openings.iter().copied().filter(available)).unwrap();
-        let mut idx = option.shop.unwrap_or_else(|| index(rng, self.shops.len()));
+        let Some(mut idx) = option.shop else {
+            let player = &self.players[opening];
+            return Strategy {
+                opening,
+                shop: None,
+                player,
+                lobby: player,
+            };
+        };
+        let player = &self.players[self.routes.len() + idx];
         let mut shop = self.shops[idx].clone();
-        if option.shop.is_none() {
-            return (opening, shop, false);
-        }
         if opening < self.routes.len() {
             shop.observed.retain(|x| x.0 >= 41);
         }
-        // Rejoin only at a common lock-in. Match dormant counts too when
-        // both observations include them. Keep the donor's subsequent visits.
+        // An equal lock-in includes dormant counts. Keep the donor's
+        // subsequent visits, last fight and the first elimination together.
         for i in 0..shop.boards.len() - 1 {
-            let options = (0..self.shops.len()).filter(|&j| {
-                let s = &self.shops[j];
-                s.boards[i] == shop.boards[i]
-                    && match (s.panels[i], shop.panels[i]) {
-                        (Some((_, a)), Some((_, b))) => a == b,
-                        _ => true,
-                    }
-            });
+            let options =
+                (0..self.shops.len()).filter(|&j| self.shops[j].boards[i] == shop.boards[i]);
             let next = draw(rng, options).unwrap();
             if next != idx {
                 shop.follow(&self.shops[next], i);
                 idx = next;
             }
         }
-        (opening, shop, true)
+        Strategy {
+            opening,
+            shop: Some(shop),
+            player,
+            lobby: &self.players[self.routes.len() + idx],
+        }
     }
 
     /// Pick a whole board, never three independently sampled voices.
@@ -370,87 +426,53 @@ impl Corpus {
 
     pub fn simulate(&self, seed: u64, prior: Option<usize>) -> Plan {
         let mut rng = Rng::with_seed(seed);
-        let (route, shop, splice) = self.strategy(&mut rng, prior);
-        // A visual-only opening has no sound reference. Borrow the clock and
-        // tempo anchor of a full game without borrowing its board edits.
-        let clock_route = if route < self.routes.len() {
-            route
-        } else {
-            index(&mut rng, self.routes.len())
-        };
-        let front = &self.routes[clock_route];
-        // When a shop path pivots to a different act, follow a compatible
-        // endgame. Never forcibly restore the pre-shop board at 4-7.
-        let last = shop.boards[4].focus();
-        let suffix = if let Some(through) = shop.last_round().filter(|_| splice) {
-            // A visual continuation establishes a lower bound, not the
-            // elimination time. Borrow only timing and keep the last board
-            // until the match ends or another observation supersedes it.
-            if front.last().unwrap().id >= through {
-                front
-            } else {
-                draw(
-                    &mut rng,
-                    self.routes
-                        .iter()
-                        .filter(|r| r.last().unwrap().id >= through),
-                )
-                .unwrap()
-            }
-        } else if splice && front[self.join].before.focus() != last {
-            draw(
-                &mut rng,
-                self.routes
-                    .iter()
-                    .filter(|r| r[self.join].before.focus() == last),
-            )
-            .unwrap_or(front)
-        } else {
-            front
-        };
+        let Strategy {
+            opening: route,
+            shop,
+            player,
+            lobby,
+        } = self.strategy(&mut rng, prior);
         let mut state = Game::new(rng.u64(..), rng.u64(..));
-        // A reroll line saves for its 4-1 shop rather than spending the
-        // same gold twice on both an immediate level and a roll-down.
-        state.budget.reserve = (shop.rolls.len() as u16) * 2;
+        state.budget.checkpoint = Some(player.funds);
         let mut start = 0;
         let mut edits = Vec::new();
         let mut previous_draft = None;
-        for (j, round) in front[..self.join]
-            .iter()
-            .chain(&suffix[self.join..])
-            .enumerate()
-        {
+        let (last, last_len) = lobby.finish;
+        let longest = &self.routes[self.longest];
+        let path = self.routes.get(route).unwrap_or(longest);
+        for (j, template) in longest.iter().enumerate() {
+            let round = path.get(j).unwrap_or(template);
+            let out = lobby.first_out.filter(|x| x.round == round.id);
             let donor = &self.routes[index(&mut rng, self.routes.len())];
-            // An elimination partway through the final round is not a
-            // sample of a full round's duration.
-            let len = if j + 1 < suffix.len() && j + 1 < donor.len() {
+            // A truncated final fight cannot stand in for a complete round.
+            // Keep the observed position of the first elimination relative
+            // to combat, not a fraction of a resampled preparation phase.
+            let len = if round.id == last {
+                last_len
+            } else if let Some(x) = out {
+                x.duration
+            } else if j + 1 < donor.len() {
                 donor[j].len
             } else {
-                round.len
+                template.len
             };
             let draft = carousel(round.id).then(|| {
-                // Isolate the selection stream from round lengths and shop draws.
                 let mut selection = Rng::with_seed(rng.u64(..));
                 let b = self.draft(&mut selection, j, state.home.board, previous_draft);
                 previous_draft = Some(Mix::default().update(b, round.id / 10)[1]);
                 b
             });
-            let late_anchor = UPGRADE_DS[clock_route];
-            let clock = front.get(j);
-            let switch = clock
-                .filter(|r| (r.start..r.start + r.len).contains(&late_anchor))
-                .map(|r| (late_anchor - r.start) * len / r.len);
-            if switch == Some(0) {
-                state.late = true;
-            }
             edits.clear();
             if let Some(t) = state.boundary(start, round.id, draft) {
                 edits.push((t, Edit::Restore));
             }
-            if let Some(t) = switch.filter(|&t| t > 0) {
-                edits.push((t, Edit::Late));
+            if let Some(x) = out {
+                edits.push((x.offset, Edit::Knockout));
             }
-            append_edits(&mut edits, round, len, splice, &shop);
+            if round.id == 41 {
+                edits.extend_from_slice(&player.actions);
+            }
+            append_edits(&mut edits, round, len, shop.as_ref());
             edits.sort_by_key(|e| e.0);
             for &(dt, edit) in &edits {
                 if dt < len {
@@ -458,11 +480,15 @@ impl Corpus {
                 }
             }
             start += len;
+            if round.id == last {
+                break;
+            }
         }
         Plan {
             events: state.events,
             end: start,
             route,
+            free_rolls: state.budget.free_rolls,
         }
     }
 }
@@ -514,39 +540,20 @@ fn views(
     }
 }
 
-fn append_edits(edits: &mut Vec<(u32, Edit)>, round: &Round, len: u32, splice: bool, shop: &Shop) {
-    if round.id == 41 {
-        edits.extend(shop.rolls.iter().map(|&ds| (ds, Edit::Roll)));
-    }
-    if splice {
+fn append_edits(edits: &mut Vec<(u32, Edit)>, round: &Round, len: u32, shop: Option<&Shop>) {
+    if let Some(shop) = shop.filter(|s| round.id >= 41 || s.has_opening()) {
         let start = shop.observed.partition_point(|x| x.0 < round.id);
         let observed = shop.observed[start..]
             .iter()
             .take_while(|x| x.0 == round.id)
             .map(|&(_, t, e)| (t, e));
         views(edits, observed.clone(), len, len);
-        if let Some(i) = SHOP_ROUNDS.iter().position(|&r| r == round.id) {
-            // Active-only snapshots were taken at lock-in. An earlier
-            // reliable panel can narrow that upper bound.
-            let (ds, e) = match shop.panels[i] {
-                Some((dt, b)) => (dt, Edit::Board(b)),
-                None => (
-                    if round.id == 42 { 520 } else { 300 },
-                    Edit::Shop(shop.boards[i]),
-                ),
-            };
-            edits.push((ds.min(len - 1), e));
-            return;
-        }
-        if (round.id < 41 && shop.has_opening()) || (round.id >= 47 && shop.last_round().is_some())
-        {
-            for (ds, e) in observed {
-                if matches!(e, Edit::Board(_)) {
-                    edits.push((ds.min(len - 1), e));
-                }
+        for (ds, e) in observed {
+            if matches!(e, Edit::Board(_)) {
+                edits.push((ds.min(len - 1), e));
             }
-            return;
         }
+        return;
     }
     views(edits, round.edits.iter().copied(), len, round.len);
     let mut previous: Option<(u32, u32)> = None;
@@ -567,14 +574,38 @@ fn append_edits(edits: &mut Vec<(u32, Edit)>, round: &Round, len: u32, splice: b
 struct Budget {
     level: u8,
     xp: u16,
-    reserve: u16,
+    checkpoint: Option<Funds>,
+    free_rolls: u16,
     gold: u16,
     rolls: u16,
     rng: Rng,
 }
 impl Budget {
+    const XP: [u16; 9] = [2, 2, 6, 10, 20, 36, 48, 80, 84];
+
+    fn level_up(&mut self, target: u8) {
+        while let Some(&cost) = Self::XP.get(usize::from(self.level - 1)) {
+            if self.xp >= cost {
+                self.xp -= cost;
+                self.level += 1;
+            } else if self.level < target && self.gold >= 4 {
+                self.xp += 4;
+                self.gold -= 4;
+            } else {
+                break;
+            }
+        }
+    }
+
     fn round(&mut self, round: u8) {
-        const XP: [u16; 9] = [2, 2, 6, 10, 20, 36, 48, 80, 84];
+        if round == 41
+            && let Some(f) = self.checkpoint.take()
+        {
+            self.level = f.level;
+            self.xp = f.xp;
+            self.gold = f.gold;
+            return;
+        }
         if round == 11 || carousel(round) {
             return;
         }
@@ -595,22 +626,7 @@ impl Budget {
             51..=59 => 8,
             _ => 9,
         };
-        let reserve = if (32..=41).contains(&round) {
-            self.reserve
-        } else {
-            0
-        };
-        while let Some(&cost) = XP.get(usize::from(self.level - 1)) {
-            if self.xp >= cost {
-                self.xp -= cost;
-                self.level += 1;
-            } else if self.level < aim && self.gold >= 4 + reserve {
-                self.xp += 4;
-                self.gold -= 4;
-            } else {
-                break;
-            }
-        }
+        self.level_up(self.checkpoint.map_or(aim, |f| aim.min(f.level)));
     }
 }
 
@@ -638,7 +654,8 @@ impl Game {
             budget: Budget {
                 level: 1,
                 xp: 0,
-                reserve: 0,
+                checkpoint: None,
+                free_rolls: 0,
                 gold: 0,
                 rolls: 0,
                 rng: Rng::with_seed(budget),
@@ -663,13 +680,23 @@ impl Game {
     }
     fn edit(&mut self, ds: u32, e: Edit) {
         match e {
-            Edit::Late => self.late = true,
-            Edit::Roll => {
-                if self.budget.gold >= 2 {
-                    self.budget.gold -= 2;
+            Edit::Knockout => self.late = true,
+            Edit::Roll(fee) => {
+                if fee == 0 {
+                    self.budget.free_rolls += 1;
+                } else if self.budget.gold >= fee {
+                    self.budget.gold -= fee;
                     self.budget.rolls += 1;
                 }
                 // Buying a refresh alone is not an audible board edit.
+                return;
+            }
+            Edit::Experience => {
+                if self.budget.gold >= 4 {
+                    self.budget.gold -= 4;
+                    self.budget.xp += 4;
+                    self.budget.level_up(self.budget.level);
+                }
                 return;
             }
             Edit::Restore => {
@@ -682,12 +709,7 @@ impl Game {
                     return;
                 }
             }
-            Edit::Board(row) | Edit::Shop(row) | Edit::Move(row) => {
-                let board = if matches!(e, Edit::Shop(_)) {
-                    row.with_dormant(self.home.board)
-                } else {
-                    row
-                };
+            Edit::Board(board) | Edit::Move(board) => {
                 if self.home.board == board {
                     return;
                 }
@@ -751,22 +773,51 @@ mod tests {
     #[test]
     fn round_tables_are_aligned_and_complete() {
         let c = Corpus::default();
-        assert_eq!(c.routes.len(), UPGRADE_DS.len());
+        assert_eq!(c.routes.len(), 9);
         assert_eq!(c.shops.len(), 16);
-        assert_eq!(c.scenarios.len(), c.routes.len() + c.shops.len());
-        let longest = c.routes.iter().max_by_key(|r| r.len()).unwrap();
-        for (route, &up) in c.routes.iter().zip(UPGRADE_DS.iter()) {
-            assert!(route.len() > c.join);
-            for (r, t) in route.iter().zip(longest.iter()) {
+        assert_eq!(c.players.len(), c.routes.len() + c.shops.len());
+        assert_eq!(c.scenarios.len(), c.players.len());
+        let longest = &c.routes[c.longest];
+        for (route, player) in c.routes.iter().zip(&c.players) {
+            let last = route.last().unwrap();
+            assert_eq!(player.finish, (last.id, last.len));
+            for (r, t) in route.iter().zip(longest) {
                 assert_eq!(r.id, t.id);
                 assert!(r.len > 0 && r.edits.iter().all(|(ds, _)| *ds < r.len));
             }
-            let switch = route
-                .iter()
-                .position(|r| (r.start..r.start + r.len).contains(&up))
-                .unwrap();
-            assert!(c.routes.iter().all(|suffix| suffix.len() > switch));
+            let x = player.first_out.unwrap();
+            assert_eq!(
+                x.duration,
+                route.iter().find(|r| r.id == x.round).unwrap().len
+            );
         }
+        let mut paid = 0;
+        let mut free = 0;
+        for p in &c.players {
+            if let Some(x) = p.first_out {
+                assert!(x.round < p.finish.0 && x.offset < x.duration);
+                assert!(longest.iter().any(|r| r.id == x.round));
+                assert!(carousel(x.round) || x.offset > 320);
+            }
+            assert!(longest.iter().any(|r| r.id == p.finish.0));
+            assert!(p.actions.windows(2).all(|a| a[0].0 < a[1].0));
+            let mut spent = 0;
+            for &(at, e) in &p.actions {
+                assert!((1..=200).contains(&at));
+                match e {
+                    Edit::Roll(0) => free += 1,
+                    Edit::Roll(c @ 1..=2) => {
+                        paid += 1;
+                        spent += c;
+                    }
+                    Edit::Experience => spent += 4,
+                    _ => panic!("unexpected shop action"),
+                }
+            }
+            assert!(spent <= p.funds.gold);
+            assert!(p.funds.xp < Budget::XP[usize::from(p.funds.level - 1)]);
+        }
+        assert_eq!((paid, free), (81, 7));
     }
 
     #[test]
@@ -829,18 +880,22 @@ mod tests {
                 }
                 assert!(!watching && boards <= 1);
             }
-            for (&p, expected) in s.panels.iter().zip(s.boards) {
-                let Some((_, b)) = p else {
-                    assert!(!s.has_opening());
-                    continue;
-                };
+            assert_eq!(s.last_round(), c.players[c.routes.len() + i].finish.0);
+            let independent = SHOPS
+                .lines()
+                .nth(i)
+                .unwrap()
+                .split_ascii_whitespace()
+                .map(Board::parse);
+            assert_eq!(independent.clone().count(), SHOP_ROUNDS.len());
+            for (b, expected) in s.boards.iter().zip(independent) {
                 for k in b'A'..=b'Z' {
                     let n = b.count(k);
                     assert_eq!(if grade(k, n) > 0 { n } else { 0 }, expected.count(k));
                 }
             }
         }
-        assert_eq!(counts, [137, 75, 50, 434, 225, 2]);
+        assert_eq!(counts, [137, 80, 53, 434, 225, 2]);
     }
 
     #[test]
@@ -888,10 +943,10 @@ mod tests {
         let mut endings = std::collections::HashSet::new();
         for seed in 0..1024 {
             let mut rng = Rng::with_seed(seed);
-            let (_, shop, splice) = c.strategy(&mut rng, None);
-            let Some(through) = shop.last_round().filter(|_| splice) else {
+            let Some(shop) = c.strategy(&mut rng, None).shop else {
                 continue;
             };
+            let through = shop.last_round();
             let final_board = shop
                 .observed
                 .iter()
@@ -908,11 +963,11 @@ mod tests {
                 .rev()
                 .find(|x| !x.visit && !carousel(x.round))
                 .unwrap();
-            assert!(last.round >= through);
+            assert_eq!(last.round, through);
             assert_eq!(last.board, final_board);
             endings.insert(final_board);
         }
-        assert_eq!(endings.len(), 13);
+        assert_eq!(endings.len(), 16);
     }
 
     #[test]
@@ -929,7 +984,7 @@ mod tests {
                     .windows(2)
                     .all(|w| w[0].ds <= w[1].ds && (!w[0].late || w[1].late))
             );
-            assert!(p.events.last().unwrap().late);
+
             let again = c.simulate(seed, None);
             assert_eq!(p.events.len(), again.events.len());
             for (e, other) in p.events.iter().zip(&again.events) {
@@ -970,7 +1025,7 @@ mod tests {
         g.boundary(80, 35, None);
         assert_eq!(g.events.last().unwrap().parts, *b"UDD");
         let before = g.events.len();
-        g.edit(100, Edit::Roll);
+        g.edit(100, Edit::Roll(2));
         assert_eq!(g.events.len(), before);
     }
     #[test]
@@ -1021,18 +1076,68 @@ mod tests {
     fn the_dwell_applies_only_to_visiting_and_short_edits_keep_their_duration() {
         let r = parse_route("0:2-7 20:C5E1 24:C5E2 90:@D4J1 96:@ 150:@B3E1T1 183:@ 300:!");
         let mut edits = vec![];
-        append_edits(
-            &mut edits,
-            &r[0],
-            450,
-            false,
-            &parse_shop("- D5 D5 D5 D5 D5", "-"),
-        );
+        append_edits(&mut edits, &r[0], 450, None);
         // The caller also merges the tempo marker before sorting.
         edits.sort_by_key(|e| e.0);
         assert_eq!(
             edits.iter().map(|x| x.0).collect::<Vec<_>>(),
             [30, 34, 235, 258]
+        );
+    }
+    #[test]
+    fn the_lobby_drives_the_first_loss_and_the_shop_keeps_its_own_budget() {
+        let c = Corpus::default();
+        let mut seen = [false; 3];
+        for seed in 0..512 {
+            let strategy = c.strategy(&mut Rng::with_seed(seed), None);
+            let p = c.simulate(seed, None);
+            let first = p.events.iter().find(|x| x.late);
+            let turn = |id| p.events.iter().find(|e| e.round == id).unwrap();
+            if let Some(x) = strategy.lobby.first_out {
+                assert_eq!(first.unwrap().ds, turn(x.round).ds + x.offset);
+                assert_eq!(first.unwrap().round, x.round);
+                seen[usize::from(carousel(x.round))] = true;
+            } else {
+                assert!(first.is_none());
+                seen[2] = true;
+            }
+            let (last, len) = strategy.lobby.finish;
+            assert_eq!(p.end, turn(last).ds + len);
+            let funds = strategy.player.funds;
+            assert_eq!((turn(41).level, turn(41).gold), (funds.level, funds.gold));
+            let mut rolls = [0; 2];
+            for &(_, action) in &strategy.player.actions {
+                if let Edit::Roll(cost) = action {
+                    rolls[usize::from(cost == 0)] += 1;
+                }
+            }
+            assert_eq!([turn(42).rolls, p.free_rolls], rolls);
+        }
+        assert!(seen.into_iter().all(|x| x));
+    }
+
+    #[test]
+    fn free_and_discounted_refreshes_and_experience_are_silent() {
+        let mut g = Game::new(1, 2);
+        g.budget.checkpoint = Some(Funds {
+            level: 6,
+            xp: 34,
+            gold: 5,
+        });
+        g.boundary(0, 41, None);
+        for e in [
+            Edit::Experience,
+            Edit::Roll(0),
+            Edit::Roll(2),
+            Edit::Roll(1),
+        ] {
+            g.edit(10, e);
+        }
+        assert_eq!(g.events.len(), 1);
+        let b = g.budget;
+        assert_eq!(
+            (b.level, b.xp, b.gold, b.rolls, b.free_rolls),
+            (7, 2, 0, 1, 1)
         );
     }
 }

@@ -483,3 +483,141 @@ fn repeated_next_at_the_paused_frame_keeps_only_one_intro() {
     assert_eq!(stage.start, 9801);
     assert_eq!(stage.target, INTRO);
 }
+
+#[test]
+fn carousel_carries_its_parts_into_the_first_downbeat_then_hands_off_on_beats() {
+    for rate in [24000, 48000] {
+        let r = u64::from(rate);
+        for late in [false, true] {
+            let rows = [
+                board(0, 23, INTRO, false),
+                board(100, 24, *b"JAA", false),
+                board(450, 25, *b"KDD", late),
+            ];
+            let marks = score::compile(&rows, 550, rate);
+            let (parts, clock) = marks
+                .iter()
+                .find_map(|m| match m.cue {
+                    Cue::Cross {
+                        bridge: Bridge::Return,
+                        parts,
+                        clock,
+                    } => Some((parts, clock)),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(parts, *b"JAA");
+            assert!(marks.iter().any(|m| m.at == clock.start
+                && matches!(m.cue, Cue::Arrive(keys, 25, false) if keys == *b"JAA")));
+            let switches = changes(&marks);
+            assert_eq!(switches.len(), 3);
+            for s in switches {
+                assert_eq!(s.key, b"KDD"[s.role]);
+                assert_eq!(s.clock, clock);
+                assert!(s.start >= clock.start);
+                let beats = if late {
+                    3
+                } else if s.role == 0 {
+                    1
+                } else {
+                    2
+                };
+                let frames = if late {
+                    beats * r / 3
+                } else {
+                    (beats * 72_000u64).div_ceil(7) * (r / 24_000)
+                };
+                assert_eq!(s.sync - clock.start, frames);
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_tempo_during_a_carousel_does_not_interrupt_the_carousel() {
+    let rows = [
+        board(0, 43, INTRO, false),
+        board(200, 44, *b"KBB", false),
+        board(329, 44, *b"KBB", true),
+        board(551, 45, *b"KBB", true),
+    ];
+    let marks = score::compile(&rows, 650, 48000);
+    let crosses: Vec<_> = marks
+        .iter()
+        .filter_map(|m| match m.cue {
+            Cue::Cross { bridge, clock, .. } => Some((bridge, clock.section)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        crosses,
+        [
+            (Bridge::Enter, Section::Draft),
+            (Bridge::Return, Section::Late)
+        ]
+    );
+    assert!(changes(&marks).is_empty());
+}
+
+#[test]
+fn knockout_respects_the_observed_input_delay_and_does_not_wait_for_a_bar() {
+    for rate in [24_000, 48_000] {
+        let rows = [
+            board(0, 43, INTRO, false),
+            board(554, 43, *b"PBB", true),
+            board(631, 44, *b"UDD", true),
+            board(982, 45, *b"PBB", true),
+        ];
+        let marks = score::compile(&rows, 1070, rate);
+        let (at, arrival) = marks
+            .iter()
+            .find_map(|m| match m.cue {
+                Cue::Cross {
+                    bridge: Bridge::Tempo,
+                    clock,
+                    ..
+                } => Some((m.at, clock.start)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(at, 556 * u64::from(rate) / 10);
+        assert_eq!(
+            arrival - at,
+            Bridge::Tempo.samples() * u64::from(rate) / 24_000
+        );
+        assert!(marks.iter().any(|m| m.at > arrival
+            && matches!(
+                m.cue,
+                Cue::Cross {
+                    bridge: Bridge::Enter,
+                    ..
+                }
+            )));
+    }
+}
+
+#[test]
+fn bridge_envelopes_are_monotone_rate_independent_and_centered() {
+    for bridge in Bridge::ALL {
+        let (n, curve) = bridge.release(24000);
+        assert_eq!(bridge.release(48000), (2 * n, curve));
+        assert!(curve.windows(2).all(|p| p[0] >= p[1]));
+        if let Some(first) = curve.first() {
+            assert_eq!((*first, *curve.last().unwrap()), (1., 0.));
+        }
+        for offset in [0, 1733, 12_000, 24_000, 36_000] {
+            let samples = bridge.pickup(offset, 24000);
+            assert_eq!(samples, bridge.pickup(offset * 2, 48000));
+            assert!(samples.windows(2).all(|p| p[0][0] <= p[1][0]));
+            assert!(
+                samples
+                    .iter()
+                    .all(|v| v[0] == v[1] && (0.5..=1.).contains(&v[0]))
+            );
+            if let Some(last) = samples.last() {
+                assert_eq!(*last, [1., 1.]);
+            }
+        }
+        assert!(bridge.pickup(36_000, 24_000).is_empty());
+    }
+}

@@ -62,19 +62,6 @@ impl Board {
         }
         parts
     }
-
-    /// Shop snapshots only list active traits. Don't erase dormant voices
-    /// merely because the snapshot stopped reporting them.
-    pub(crate) fn with_dormant(mut self, prior: Self) -> Self {
-        if self.focus() == prior.focus() {
-            for k in b'A'..=b'Z' {
-                if self.count(k) == 0 && prior.count(k) > 0 && prior.tier(k) == 0 {
-                    self.0[(k - b'A') as usize] = prior.count(k);
-                }
-            }
-        }
-        self
-    }
 }
 
 pub const INTRO: Parts = [0, b'0', 0];
@@ -340,7 +327,5 @@ mod tests {
     fn read_effective_counts_including_ten_without_moving_the_next_key() {
         let b = Board::parse("H10K3");
         assert_eq!((b.tier(b'H'), b.count(b'K')), (4, 3));
-        let b = Board::parse("D5").with_dormant(Board::parse("D4J1E2"));
-        assert_eq!(b, Board::parse("D5J1"));
     }
 }

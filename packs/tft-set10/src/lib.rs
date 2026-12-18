@@ -23,6 +23,7 @@ pub struct Stage {
     retry: bool,
     clock: Clock,
     level: f32,
+    pickup: Option<Bridge>,
     slots: [bool; 3],
     target: Parts,
     visible: Parts,
@@ -64,11 +65,11 @@ fn lane(role: usize, slot: bool) -> String {
     }
 }
 
-fn stop(lane: String, fade_frames: u32) -> Action {
+fn stop(lane: String, fade_frames: u32, curve: &[f32]) -> Action {
     Action::Stop {
         lane,
         fade_frames,
-        curve: vec![],
+        curve: curve.to_vec(),
     }
 }
 
@@ -93,25 +94,6 @@ fn play(
     }
 }
 
-fn stem(
-    role: usize,
-    slot: bool,
-    key: u8,
-    clock: Clock,
-    position: u64,
-    fade: u32,
-    level: f32,
-) -> Action {
-    let name = format!("{}-{}-{role}", clock.section.bank(), key as char);
-    // The default harmony can also use a local stem. Leave headroom
-    // for the three temporarily overlapping attacks and releases.
-    let choices = vec![
-        Choice::new(format!("local-{name}"), 0.20 * level),
-        Choice::new(format!("demo-{name}"), 0.32 * level),
-    ];
-    play(lane(role, slot), choices, Mode::Loop, position, fade)
-}
-
 fn push(plan: &mut Plan, at: u64, cmd: Action) {
     let batches = &mut plan.batches;
     match batches.binary_search_by_key(&at, |b| b.at_frame) {
@@ -126,7 +108,7 @@ fn push(plan: &mut Plan, at: u64, cmd: Action) {
     }
 }
 
-fn clear(plan: &mut Plan, at: u64, fade: u32, cancel_at: Option<u64>) {
+fn clear(plan: &mut Plan, at: u64, fade: u32, curve: &[f32], cancel_at: Option<u64>) {
     let lanes = (0..3)
         .flat_map(|r| [lane(r, false), lane(r, true)])
         .chain(std::iter::once("bridge".to_owned()));
@@ -134,7 +116,7 @@ fn clear(plan: &mut Plan, at: u64, fade: u32, cancel_at: Option<u64>) {
         if let Some(now) = cancel_at {
             push(plan, now, Action::Cancel { lane: key.clone() });
         }
-        push(plan, at, stop(key, fade));
+        push(plan, at, stop(key, fade, curve));
     }
 }
 
@@ -149,6 +131,7 @@ impl Stage {
         self.marks = score::compile(&game.events, game.end, input.rate);
         self.cursor = 0;
         self.clock = Clock::default();
+        self.pickup = None;
         self.level = 1.;
         self.slots = [false; 3];
         self.target = INTRO;
@@ -176,23 +159,28 @@ impl Stage {
         }
     }
 
-    fn ensemble(&self, plan: &mut Plan, at: u64, rate: u32, fade: u32) {
+    fn stem(&self, role: usize, key: u8, at: u64, rate: u32, fade: u32) -> Action {
+        let name = format!("{}-{}-{role}", self.clock.section.bank(), key as char);
+        // Leave headroom for temporarily overlapping attacks and releases.
+        let choices = vec![
+            Choice::new(format!("local-{name}"), 0.20 * self.level),
+            Choice::new(format!("demo-{name}"), 0.32 * self.level),
+        ];
+        let lane = lane(role, self.slots[role]);
         let position = self.clock.position(at - self.start, rate);
+        let mut action = play(lane, choices, Mode::Loop, position, fade);
+        if let Some(bridge) = self.pickup
+            && let Action::Play { motion, .. } = &mut action
+        {
+            *motion = bridge.pickup(at.saturating_sub(self.start + self.clock.start), rate);
+        }
+        action
+    }
+
+    fn ensemble(&self, plan: &mut Plan, at: u64, rate: u32, fade: u32) {
         for (role, &key) in self.target.iter().enumerate() {
             if key != 0 {
-                push(
-                    plan,
-                    at,
-                    stem(
-                        role,
-                        self.slots[role],
-                        key,
-                        self.clock,
-                        position,
-                        fade,
-                        self.level,
-                    ),
-                );
+                push(plan, at, self.stem(role, key, at, rate, fade));
             }
         }
     }
@@ -209,25 +197,14 @@ impl Stage {
         // before the outgoing stem releases. Both share the same phase.
         if s.key != 0 {
             let at = (self.start + s.start).max(input.frame);
-            push(
-                plan,
-                at,
-                stem(
-                    s.role,
-                    s.slot,
-                    s.key,
-                    s.clock,
-                    s.clock.position(at - self.start, input.rate),
-                    s.fade,
-                    self.level,
-                ),
-            );
+            debug_assert_eq!(self.clock, s.clock);
+            push(plan, at, self.stem(s.role, s.key, at, input.rate, s.fade));
         }
         if old != 0 {
             push(
                 plan,
                 (self.start + s.sync).max(input.frame),
-                stop(lane(s.role, from), s.fade),
+                stop(lane(s.role, from), s.fade, &[]),
             );
         }
     }
@@ -254,6 +231,7 @@ impl Stage {
                 parts,
             } => {
                 self.clock = clock;
+                self.pickup = Some(bridge);
                 if bridge != Bridge::Tempo {
                     self.level = 1.;
                 }
@@ -263,12 +241,8 @@ impl Stage {
                     return;
                 }
                 let at = (self.start + mark.at).max(input.frame);
-                let fade = if bridge == Bridge::Enter {
-                    input.rate
-                } else {
-                    input.rate / 25
-                };
-                clear(plan, at, fade, None);
+                let (fade, curve) = bridge.release(input.rate);
+                clear(plan, at, fade, curve, None);
                 push(
                     plan,
                     at,
@@ -322,7 +296,13 @@ impl Soundscape for Stage {
                 && matches!(input.event, Event::Next);
             self.begin(&input);
             if !initial && !reuse_intro {
-                clear(&mut out, input.frame, input.rate / 8, Some(input.frame));
+                clear(
+                    &mut out,
+                    input.frame,
+                    input.rate / 8,
+                    &[],
+                    Some(input.frame),
+                );
             }
             if !reuse_intro {
                 self.ensemble(&mut out, input.frame, input.rate, input.rate / 8);
@@ -347,7 +327,7 @@ impl Soundscape for Stage {
                 .get(self.cursor)
                 .map_or(self.end, |m| self.start + m.at);
             let at = if sync < next { sync } else { input.frame };
-            clear(&mut out, at, input.rate / 8, Some(input.frame));
+            clear(&mut out, at, input.rate / 8, &[], Some(input.frame));
             self.ensemble(&mut out, at, input.rate, input.rate / 8);
         }
         if begin || retry || before != (self.status, self.visible) {

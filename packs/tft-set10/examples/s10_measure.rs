@@ -98,6 +98,8 @@ fn stats(count: u64) {
     let mut paths = HashSet::new();
     let mut durations = Vec::new();
     let mut rolls = Vec::new();
+    let (mut levels, mut funds, mut free, mut first_player_out) = (0u64, 0u64, 0u64, 0u64);
+    let mut knockouts = std::collections::BTreeMap::<u8, u64>::new();
     let mut active_count = 0;
     let mut changes = 0;
     let mut visits = 0;
@@ -111,6 +113,15 @@ fn stats(count: u64) {
     let mut drafts = 0;
     for seed in 0..count {
         let plan = c.simulate(seed, None);
+        free += u64::from(plan.free_rolls);
+        let checkpoint = plan.events.iter().find(|e| e.round == 41).unwrap();
+        levels += u64::from(checkpoint.level);
+        funds += u64::from(checkpoint.gold);
+        if let Some(exit) = plan.events.iter().find(|e| e.late) {
+            *knockouts.entry(exit.round).or_default() += 1;
+        } else {
+            first_player_out += 1;
+        }
         openings.insert(plan.route);
         let mut path = Vec::new();
         let mut guest = None;
@@ -159,6 +170,12 @@ fn stats(count: u64) {
         x.sort_unstable();
         [10, 50, 90].map(|p| x[p * (x.len() - 1) / 100])
     };
+    println!(
+        "first_out_by_round={knockouts:?} own_first_out={first_player_out} mean_level_41={:.3} mean_gold_41={:.3} mean_free_rolls={:.4}",
+        levels as f64 / count as f64,
+        funds as f64 / count as f64,
+        free as f64 / count as f64
+    );
     let mean_rolls = rolls.iter().map(|&a| u64::from(a)).sum::<u64>() as f64 / count as f64;
     println!(
         "seeds={count} paths={} boards={} end_boards={} openings={} visits={visits} guest_panels={views} duration_ds={:?} rolls={:?} mean_rolls={mean_rolls:.4}",
