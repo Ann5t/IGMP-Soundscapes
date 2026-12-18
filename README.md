@@ -1,6 +1,6 @@
 # IGMP Soundscapes · 声景库
 
-这里维护 IGMP 在不同游戏中**何时播放、播放什么、怎样变化**的规则。播放器负责声音输出、界面、设备与后台运行。修改曲池、天气、声源行为、阵容或选曲算法，可以单独发布声景修订。
+这里维护 [IGMP 播放器](https://github.com/Ann5t/IGMP) 在不同游戏中**何时播放、播放什么、怎样变化**的规则。播放器负责声音输出、界面、设备与后台运行。修改曲池、天气、声源行为、阵容或选曲算法，可以单独发布声景修订。
 
 | 声景 | 如何决定声音 | 首次使用 |
 | --- | --- | --- |
@@ -8,17 +8,19 @@
 | [云顶之弈 S10 · 强音争霸](packs/tft-set10/pack.json) | 近似模拟对局，旋律、和声与鼓组共同换拍 | 直接播放原创合成分轨。支持自行准备且有权使用的分轨。 |
 | [测试声景](tests/probe/pack.json) | 在相同音频上切换两版选曲逻辑 | 仅测试目录包含，用于证明同一播放器可以发现新包、更新和回退。 |
 
-当前开发基线为 API 1，两个声景的修订号都是 4。修订号标记包的内容，与播放器版本和游戏版本段独立。日常改动只需在对应的 `packs/` 子目录完成。公开声景目录、发行公钥、游戏音源的公开使用条件仍待确认。代码与素材分开审查，不在此存放第三方游戏录音、原始研究视频、帐号或密钥。
+当前开发基线为 [API 1](https://github.com/Ann5t/IGMP/blob/main/docs/声景接口第一版.md)。各声景的修订号见对应的 `pack.json`。修订号标记包的内容，与播放器版本和游戏版本段独立。日常改动只需在对应的 `packs/` 子目录完成。公开声景目录、发行公钥、游戏音源的公开使用条件仍待确认。代码与素材分开审查，不在此存放第三方游戏录音、原始研究视频、帐号或密钥。
 
 ## 在本机试听
 
 把匹配的 IGMP 播放器和本仓库放在同一个父目录下，分别命名为 `IGMP` 与 `IGMP-Soundscapes`。需要 Rust stable、Python 3.11+、系统编译工具及播放器的本机依赖。下列命令从本仓库运行。
 
+以下命令使用本机默认编译目标，试听数据单独保存在播放器的 `lab/first/`。若设置过 `CARGO_BUILD_TARGET` 或 Cargo 的 `build.target`，请在未指定这些选项的环境中运行，避免误用其他构建产物。
+
 ```sh
 rustup target add wasm32-unknown-unknown
 python -B tools/assemble.py --player ../IGMP --profile preview
 cd ../IGMP
-cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/preview --offline
+cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/preview --data lab/first --offline
 ```
 
 默认也会识别相邻的 `immersive-minecraft-music-player`。构建工具从播放器复制协议源码到忽略目录 `sdk/`。可单独运行 `python -B tools/sdk.py --player ../IGMP` 后执行 `cargo test --workspace --locked`。匹配的是具备 `crates/protocol` 和 `crates/player` 的开发分支。
