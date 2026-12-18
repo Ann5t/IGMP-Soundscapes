@@ -13,7 +13,7 @@ import runpy
 import subprocess
 import tempfile
 
-from sdk import ROOT, prepare
+from sdk import ROOT, cargo_target_dir, prepare
 
 WASM = "wasm32-unknown-unknown"
 
@@ -49,7 +49,7 @@ class Builder:
         run(ROOT, "cargo", "build", "--locked", "--release", "--target", WASM,
             "--lib", "-p", package, *opts)
         name = package.replace("-", "_") + ".wasm"
-        file = ROOT / "target" / WASM / "release" / name
+        file = cargo_target_dir(ROOT) / WASM / "release" / name
         self.program = {"type": "wasm", "file": self.blob(file.read_bytes())}
 
     def render(self, package, program):
@@ -178,7 +178,7 @@ def main():
     catalog = {"schema": 1, "sequence": old.get("sequence", 0) + 1, "releases": history,
                "revoked": old.get("revoked", [])}
     run(player, "cargo", "build", "--release", "--locked", "-p", "igmp-player", "--example", "seal")
-    tool = player / "target/release/examples" / ("seal.exe" if os.name == "nt" else "seal")
+    tool = cargo_target_dir(player) / "release/examples" / ("seal.exe" if os.name == "nt" else "seal")
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         (stage / "body.json").write_bytes(encoded(catalog))

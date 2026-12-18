@@ -1,9 +1,21 @@
 """Materialize a read-only copy of the player protocol for a paired local build."""
 import argparse
+import json
 from pathlib import Path
 import shutil
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def cargo_target_dir(workspace):
+    """Use the same working directory as cargo build, including local config."""
+    data = subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"],
+        cwd=workspace,
+    )
+    return Path(json.loads(data)["target_directory"])
+
 
 def prepare(player=None):
     candidates = [Path(player)] if player else [
@@ -20,6 +32,7 @@ def prepare(player=None):
                 shutil.copyfile(protocol / name, to)
         return repo.resolve()
     raise FileNotFoundError("Use --player with the matching IGMP checkout")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

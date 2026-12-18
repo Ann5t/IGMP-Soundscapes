@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from xml.etree import ElementTree
 
-from sdk import ROOT, prepare
+from sdk import ROOT, cargo_target_dir, prepare
 
 WORLD = "minecraft-java"
 STAGE = "tft-set10"
@@ -189,7 +189,7 @@ def main():
     player = prepare(args.player)
     subprocess.run(["cargo", "build", "--release", "--locked", "-p", "igmp-player",
                     "--example", "seed"], cwd=player, check=True)
-    executable = player / "target/release/examples" / ("seed.exe" if os.name == "nt" else "seed")
+    executable = cargo_target_dir(player) / "release/examples" / ("seed.exe" if os.name == "nt" else "seed")
 
     def seed(path, catalog, data):
         return subprocess.check_output([executable, path, catalog.resolve(), data],
