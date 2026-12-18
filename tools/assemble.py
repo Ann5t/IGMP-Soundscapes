@@ -157,18 +157,24 @@ def main():
     if args.profile == "preview" and args.probe:
         parser.error("The test probe does not belong in a listening preview")
     out = ROOT / "out" / (args.profile or "")
+    assemble(prepare(args.player), out, args.probe)
+
+
+def assemble(player, out, probe):
+    """Create a reviewed local catalog, preserving all previously signed revisions."""
+    if probe not in (0, 1, 2):
+        raise ValueError("Unexpected test revision")
     library = out / "library"
-    player = prepare(args.player)
     (library / "blobs").mkdir(parents=True, exist_ok=True)
     folders = sorted((ROOT / "packs").glob("*/pack.json"))
-    if args.probe:
+    if probe:
         folders.append(ROOT / "tests/probe/pack.json")
     releases = []
     for file in folders:
         info = json.loads(file.read_text(encoding="utf8"))
         if file.parent.name != info["id"]:
             raise ValueError("The reviewed folder must match the release id")
-        revisions = range(1, args.probe + 1) if file.parent == ROOT / "tests/probe" else [info["revision"]]
+        revisions = range(1, probe + 1) if file.parent == ROOT / "tests/probe" else [info["revision"]]
         for revision in revisions:
             with tempfile.TemporaryDirectory(dir=out) as temp:
                 releases.append(Builder(file.parent, dict(info, revision=revision), Path(temp), library).build())
@@ -184,7 +190,7 @@ def main():
         (stage / "body.json").write_bytes(encoded(catalog))
         run(player, tool, out / "development.pk8", stage / "body.json", stage / "catalog.json",
             stage / "public.hex", "--create-dev-key")
-        if args.probe == 2:
+        if probe == 2:
             # Exercise discovery and explicit opt-in updates in one running host.
             for name, chosen, seq in [("base", releases[:-2], 1), ("add", releases[:-1], 2),
                                       ("update", releases, 3)]:

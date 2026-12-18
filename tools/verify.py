@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
+from assemble import assemble
 from sdk import ROOT, cargo_target_dir, prepare
 
 
@@ -21,12 +23,19 @@ def main():
     if args.seconds <= 0:
         parser.error("--seconds must be positive")
     player = prepare(args.player)
-    fixtures = ROOT / "out/tests"
     run(ROOT, sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py")
     run(ROOT, "cargo", "test", "--locked", "--workspace")
     run(ROOT, "cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
-    run(ROOT, sys.executable, "-B", "tools/assemble.py", "--profile", "tests", "--probe", "2",
-        "--player", player)
+    # The two probe revisions are deliberately fixed. A new compiler or SDK
+    # changes the bytes, so each verification needs its own signing history.
+    tests = ROOT / "out/tests"
+    tests.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="verify-", dir=tests) as temp:
+        exercise(player, Path(temp), args.seconds, args.objects)
+
+
+def exercise(player, fixtures, seconds, objects):
+    assemble(player, fixtures, 2)
     run(ROOT, "cargo", "run", "--locked", "--release", "-p", "igmp-transcript", "--", fixtures / "trace")
     run(player, "cargo", "build", "--locked", "--release", "-p", "igmp-player", "--examples")
     suffix = ".exe" if os.name == "nt" else ""
@@ -42,8 +51,8 @@ def main():
             modules / f"igmp_{name}.wasm",
             fixtures / "trace" / (name + ".jsonl"))
     origins = (player / "crates/client/origins.txt").read_text(encoding="utf8").splitlines()
-    run(player, examples / ("audition" + suffix), fixtures, str(args.seconds), *origins,
-        *[path.resolve() for path in args.objects])
+    run(player, examples / ("audition" + suffix), fixtures, str(seconds), *origins,
+        *[path.resolve() for path in objects])
 
 
 if __name__ == "__main__":
