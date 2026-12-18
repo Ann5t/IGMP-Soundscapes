@@ -33,17 +33,21 @@ impl Rules {
             self.0 / 3 % 4
         }
     }
-    pub fn sample(self, ms: u64) -> u64 {
-        self.gap(ms, fastrand::f64())
+    fn gap_ticks(self) -> (u64, u64) {
+        match (self.scene(), self.0 % 3) {
+            (_, 2) => (100, 100),
+            (1, _) => (20, 600),
+            (_, 1) => (12000, 12000),
+            _ => (12000, 24000),
+        }
+    }
+    pub fn max_gap_ms(self) -> u64 {
+        self.gap_ticks().1 * 50
     }
     pub fn gap(self, played_ms: u64, uniform: f64) -> u64 {
-        let (lo, hi) = if self.scene() == 1 {
-            (20, 600)
-        } else {
-            (12000, 24000)
-        };
-        if self.0 % 3 == 2 {
-            return 5000;
+        let (lo, hi) = self.gap_ticks();
+        if lo == hi {
+            return lo * 50;
         }
         let draws = if matches!(self.group(), 3 | 4 | 9) {
             1 + played_ms / 50
@@ -53,7 +57,7 @@ impl Rules {
         // P(min >= lo+k) = (1-k/width)^draws. Sample once at end.
         let offset = -(-uniform).ln_1p() / draws as f64;
         let ticks = lo + ((hi - lo + 1) as f64 * -(-offset).exp_m1()).floor() as u64;
-        50 * ticks.min(if self.0 % 3 == 1 { 12000 } else { hi })
+        50 * ticks.min(hi)
     }
 }
 impl Rules {
@@ -79,7 +83,7 @@ impl Rules {
 
     /// Weighted order without replacement. Ignoring unavailable objects keeps
     /// the relative selection probabilities of all playable objects.
-    pub fn choices(self, destination: u8) -> Vec<Choice> {
+    pub fn choices(self, destination: u8, rng: &mut fastrand::Rng) -> Vec<Choice> {
         let mut pool: Vec<_> = pool(self.group(), destination).iter().collect();
         let mut ordered = Vec::with_capacity(pool.len() + 2);
         while !pool.is_empty() {
@@ -87,7 +91,7 @@ impl Rules {
             if total == 0 {
                 break;
             }
-            let mut draw = fastrand::u32(..total);
+            let mut draw = rng.u32(..total);
             let Some(i) = pool.iter().position(|e| {
                 if draw < e.weight {
                     true

@@ -17,8 +17,10 @@ pub struct Landscape {
     planner: Planner,
     rain: u8,
     nature: bool,
+    music_rng: fastrand::Rng,
     began: u64,
     next: Option<u64>,
+    wake_at: Option<u64>,
     saved_at: u64,
     shown: Option<i32>,
 }
@@ -91,7 +93,7 @@ fn display(code: i32) -> Display {
 }
 
 fn shot(rules: Rules, kind: u8, balance: [f32; 2], motion: Vec<[f32; 2]>) -> Action {
-    let mut choices = rules.choices(kind);
+    let mut choices = rules.choices(kind, &mut fastrand::Rng::new());
     let volume = match kind {
         THUNDER => 10000.,
         IMPACT => 2.,
@@ -138,7 +140,7 @@ fn shot(rules: Rules, kind: u8, balance: [f32; 2], motion: Vec<[f32; 2]>) -> Act
 }
 
 fn rain_action(rules: Rules, kind: u8, rate: u32) -> Action {
-    let mut choices = rules.choices(kind);
+    let mut choices = rules.choices(kind, &mut fastrand::Rng::new());
     let above = kind == ABOVE;
     for c in &mut choices {
         c.gain *= if above { 0.045 } else { 0.085 };
@@ -181,43 +183,64 @@ impl Soundscape for Landscape {
         let now = input.now_ms;
         if let Event::Open { seed, state, .. } = &input.event {
             *self = Self::default();
-            fastrand::seed(*seed);
+            // Keep the track lottery and its gap independent of local sound activity.
+            self.music_rng = fastrand::Rng::with_seed(*seed);
+            fastrand::seed(self.music_rng.u64(..));
             self.world = Some(World::restore(state.as_deref(), *seed));
         }
         if let Event::Unavailable { lanes } = &input.event {
             if lanes.iter().any(|v| v == "music") {
-                self.next = Some(now + 2000);
+                self.next = Some(now.saturating_add(2000));
             }
             if lanes.iter().any(|v| v == "rain") {
                 self.rain = 0;
             }
-            plan.wake_ms = Some(2000);
+            // A failed batch replaces the whole alarm. Respect any earlier
+            // song or weather transition while retrying the missing voices.
+            let due = self
+                .wake_at
+                .filter(|&at| at > now)
+                .into_iter()
+                .chain(self.next)
+                .min()
+                .unwrap_or(u64::MAX);
+            plan.wake_ms = Some(due.saturating_sub(now).clamp(1, 2000));
             return plan;
         }
         let world = self.world.as_mut().expect("open first");
         if let Event::Open { settings, .. } | Event::Change { settings } = &input.event {
-            self.rules = Rules::from_settings(settings);
-            self.nature = settings.get("nature").is_none_or(|v| v != "off");
-            world.apply(now, self.rules);
-            if !self.nature || self.rules.scene() == 1 {
+            let rules = Rules::from_settings(settings);
+            let nature = rules.scene() != 1 && settings.get("nature").is_none_or(|v| v != "off");
+            let prepare = matches!(input.event, Event::Open { .. })
+                || self.rules.group() != rules.group()
+                || self.nature != nature;
+            // Clamp the existing countdown. Do not re-roll it on a setting
+            // change, delay a sooner start, or interrupt a playing track.
+            if let Some(next) = &mut self.next {
+                *next = (*next).min(now.saturating_add(rules.max_gap_ms()));
+            }
+            if self.nature && !nature {
                 self.planner = Planner::default();
-                if !matches!(input.event, Event::Open { .. }) {
-                    for kind in WATER..=local::LAST {
-                        actions.push(Action::Stop {
-                            lane: format!("source-{kind}"),
-                            fade_frames: input.rate / 8,
-                            curve: vec![],
-                        });
-                    }
+                for kind in WATER..=local::LAST {
+                    actions.push(Action::Stop {
+                        lane: format!("source-{kind}"),
+                        fade_frames: input.rate / 8,
+                        curve: vec![],
+                    });
                 }
             }
-            plan.prepare = self.rules.prepare(self.nature);
-            let n = if self.nature { local::LAST } else { 0 };
-            let backups = [1, 2]
-                .into_iter()
-                .chain(RAIN..=n)
-                .map(|k| format!("preview-{k}"));
-            plan.prepare.splice(..0, backups);
+            self.rules = rules;
+            self.nature = nature;
+            world.apply(now, rules);
+            if prepare {
+                plan.prepare = rules.prepare(nature);
+                let n = if nature { local::LAST } else { 0 };
+                let backups = [1, 2]
+                    .into_iter()
+                    .chain(RAIN..=n)
+                    .map(|k| format!("preview-{k}"));
+                plan.prepare.splice(..0, backups);
+            }
         }
         let place = world.environment(now, self.rules);
         let checkpoint = matches!(input.event, Event::Checkpoint);
@@ -235,16 +258,22 @@ impl Soundscape for Landscape {
             self.shown = Some(snapshot);
         }
         if matches!(&input.event,Event::Ended{lane} if lane=="music") {
-            self.next = Some(now + self.rules.sample(now.saturating_sub(self.began)));
+            let gap = self
+                .rules
+                .gap(now.saturating_sub(self.began), self.music_rng.f64());
+            self.next = Some(now.saturating_add(gap));
         }
         if matches!(input.event, Event::Open { .. } | Event::Next)
             || self.next.is_some_and(|t| t <= now)
         {
             self.next = None;
             self.began = now;
-            let mut choices = self.rules.choices(place.scene);
+            let mut choices = self.rules.choices(place.scene, &mut self.music_rng);
             choices.push(Choice::new("personal", 1.));
-            choices.push(Choice::new(format!("preview-{}", fastrand::u8(1..=2)), 1.));
+            choices.push(Choice::new(
+                format!("preview-{}", self.music_rng.u8(1..=2)),
+                1.,
+            ));
             actions.push(Action::Play {
                 lane: "music".into(),
                 choices,
@@ -293,6 +322,7 @@ impl Soundscape for Landscape {
             }
             self.rain = rain;
         }
+        self.wake_at = wait.map(|ms| now.saturating_add(ms));
         plan.wake_ms = wait;
         if !actions.is_empty() {
             plan.batches.push(Batch {
@@ -306,79 +336,4 @@ impl Soundscape for Landscape {
 igmp_protocol::export_soundscape!(Landscape);
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn send(g: &mut Landscape, ms: u64, event: Event) -> Plan {
-        g.handle(Input {
-            now_ms: ms,
-            frame: ms * 24,
-            rate: 24000,
-            event,
-        })
-    }
-    #[test]
-    fn silence_keeps_world_and_weather_alive() {
-        let mut g = Landscape::default();
-        let mut settings = Settings::new();
-        settings.insert("scene".into(), "1".into());
-        let state = r#"{"time_ms":0,"scene":0,"rain":true,"thunder":false,"rain_in":1,"thunder_in":22000,"move_in":4800,"seed":3}"#;
-        let p = send(
-            &mut g,
-            0,
-            Event::Open {
-                seed: 42,
-                state: Some(state.into()),
-                settings,
-            },
-        );
-        assert_eq!(p.wake_ms, Some(50));
-        assert!(
-            p.batches[0]
-                .actions
-                .iter()
-                .any(|a| matches!(a, Action::Play { bed: Some(_), .. }))
-        );
-        let p = send(
-            &mut g,
-            50,
-            Event::Ended {
-                lane: "music".into(),
-            },
-        );
-        assert!(p.batches.is_empty());
-        assert!(p.wake_ms.unwrap() <= 4500);
-        let p = send(&mut g, 4550, Event::Wake);
-        assert!(p.batches.iter().flat_map(|b| &b.actions).any(
-            |a| matches!(a,Action::Stop{curve,fade_frames:52800|105600,..} if curve==&rain::RELEASE)
-        ));
-        assert!(g.next.unwrap() >= 600050);
-    }
-
-    #[test]
-    fn menu_sleeps_without_polling() {
-        let mut g = Landscape::default();
-        let settings = Settings::from([("scene".to_owned(), "2".to_owned())]);
-        let p = send(
-            &mut g,
-            0,
-            Event::Open {
-                seed: 32,
-                state: None,
-                settings,
-            },
-        );
-        assert!(p.wake_ms.is_none());
-        assert!(send(&mut g, 22000, Event::Checkpoint).state.is_some());
-        assert!(
-            send(
-                &mut g,
-                23000,
-                Event::Ended {
-                    lane: "music".into()
-                }
-            )
-            .wake_ms
-            .is_some()
-        );
-    }
-}
+mod tests;
