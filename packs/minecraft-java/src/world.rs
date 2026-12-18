@@ -135,6 +135,35 @@ pub struct World {
     roam: bool,
 }
 impl World {
+    /// Apply a launch choice once. The game clock never polls the host.
+    pub fn start(state: Option<&str>, seed: u64, settings: &igmp_protocol::Settings) -> Self {
+        let mut world = Self::restore(state, seed);
+        let tick = match settings.get("start").map(String::as_str) {
+            Some("fresh") => {
+                world = Self::restore(None, seed);
+                fastrand::Rng::with_seed(seed.rotate_left(31)).u64(..DAY)
+            }
+            Some("dawn") => 23500,
+            Some("noon") => 6000,
+            Some("dusk") => 12500,
+            Some("night") => 18000,
+            Some("local-time-1") => {
+                let Some(minute) = settings
+                    .get("@local-minute")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|v| *v < 1440)
+                else {
+                    return world;
+                };
+                // 06:00 is tick zero. No time zone, date or location is needed.
+                ((minute + 1080) % 1440) * DAY / 1440
+            }
+            _ => return world,
+        };
+        world.state.time_ms = tick * 50;
+        world
+    }
+
     pub fn restore(state: Option<&str>, seed: u64) -> Self {
         Self {
             state: state
@@ -193,8 +222,8 @@ impl World {
             until: ticks * 50 - s.time_ms % 50,
         }
     }
-    pub fn snapshot(&self, rules: Rules) -> i32 {
-        self.state.snapshot(self.scene(rules))
+    pub fn snapshot(&self, scene: u8) -> i32 {
+        self.state.snapshot(scene)
     }
     pub fn scene(&self, rules: Rules) -> u8 {
         if rules.auto() {
@@ -218,10 +247,13 @@ mod tests {
                 running_since: Some(0),
                 roam: false,
             };
-            let rules = Rules(0);
+            let rules = Rules::from_settings(&std::collections::BTreeMap::from([(
+                "scene".into(),
+                "1".into(),
+            )]));
             assert_eq!(world.environment(0, rules).until, 17);
             assert!(world.environment(17, rules).until > 0);
-            assert_eq!(world.snapshot(rules) / 10 % 10, period);
+            assert_eq!(world.snapshot(world.scene(rules)) / 10 % 10, period);
         }
     }
     #[test]
@@ -249,7 +281,7 @@ mod tests {
             running_since: Some(0),
             roam: true,
         };
-        let rules = Rules(108);
+        let rules = Rules::default();
         assert!(world.environment(98804, rules).rain);
         let clearing = world.environment(98805, rules);
         assert!(!world.state.rain && clearing.rain && !clearing.storm);
@@ -276,8 +308,8 @@ mod tests {
     #[test]
     fn resume_from_snapshot() {
         let mut w = World::restore(None, 3);
-        w.apply(0, Rules(108));
-        w.apply(2031, Rules(108));
+        w.apply(0, Rules::default());
+        w.apply(2031, Rules::default());
         let s = w.checkpoint();
         assert_eq!(w.state, World::restore(Some(&s), 1).state);
     }

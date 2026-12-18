@@ -1,6 +1,6 @@
 {
   "id": "minecraft-java",
-  "revision": 4,
+  "revision": 8,
   "title": {
     "en": "Minecraft Java",
     "zh": "Minecraft Java 版"
@@ -16,7 +16,10 @@
   ],
   "optional": [
     "art-1",
-    "imports-1"
+    "imports-1",
+    "local-time-1",
+    "preview-handoff-1",
+    "track-credit-1"
   ],
   "notice": {
     "version": 1,
@@ -83,8 +86,15 @@
         {
           "value": "4",
           "label": {
-            "en": "1.21.6–10",
-            "zh": "1.21.6–10"
+            "en": "1.21.7–10",
+            "zh": "1.21.7–10"
+          }
+        },
+        {
+          "value": "12",
+          "label": {
+            "en": "1.21.6",
+            "zh": "1.21.6"
           }
         },
         {
@@ -134,8 +144,8 @@
     {
       "key": "scene",
       "label": {
-        "en": "Location",
-        "zh": "地点"
+        "en": "Scene",
+        "zh": "场景"
       },
       "values": [
         {
@@ -148,8 +158,8 @@
         {
           "value": "1",
           "label": {
-            "en": "Game",
-            "zh": "普通游戏"
+            "en": "Plains",
+            "zh": "平原"
           }
         },
         {
@@ -171,6 +181,139 @@
           "label": {
             "en": "Lush caves",
             "zh": "繁茂洞穴"
+          }
+        },
+        {
+          "value": "5",
+          "label": {
+            "en": "Meadow",
+            "zh": "草甸"
+          }
+        },
+        {
+          "value": "6",
+          "label": {
+            "en": "Cherry grove",
+            "zh": "樱花林"
+          }
+        },
+        {
+          "value": "7",
+          "label": {
+            "en": "Swamp",
+            "zh": "沼泽"
+          }
+        },
+        {
+          "value": "8",
+          "label": {
+            "en": "Jungle",
+            "zh": "丛林"
+          }
+        },
+        {
+          "value": "9",
+          "label": {
+            "en": "Desert",
+            "zh": "沙漠"
+          }
+        },
+        {
+          "value": "10",
+          "label": {
+            "en": "Badlands",
+            "zh": "恶地"
+          }
+        },
+        {
+          "value": "11",
+          "label": {
+            "en": "Grove",
+            "zh": "雪林"
+          }
+        },
+        {
+          "value": "12",
+          "label": {
+            "en": "Snowy slopes",
+            "zh": "积雪山坡"
+          }
+        },
+        {
+          "value": "13",
+          "label": {
+            "en": "Creative",
+            "zh": "创造模式"
+          }
+        },
+        {
+          "value": "14",
+          "label": {
+            "en": "Music discs",
+            "zh": "音乐唱片"
+          }
+        },
+        {
+          "value": "15",
+          "label": {
+            "en": "The End",
+            "zh": "末地"
+          }
+        },
+        {
+          "value": "16",
+          "label": {
+            "en": "Ender dragon",
+            "zh": "末影龙"
+          }
+        },
+        {
+          "value": "17",
+          "label": {
+            "en": "End poem",
+            "zh": "终末之诗"
+          }
+        },
+        {
+          "value": "18",
+          "label": {
+            "en": "Underwater",
+            "zh": "水下"
+          }
+        },
+        {
+          "value": "19",
+          "label": {
+            "en": "Deep dark",
+            "zh": "深暗之域"
+          }
+        },
+        {
+          "value": "20",
+          "label": {
+            "en": "Nether wastes",
+            "zh": "下界荒地"
+          }
+        },
+        {
+          "value": "21",
+          "label": {
+            "en": "Crimson forest",
+            "zh": "绯红森林"
+          }
+        },
+        {
+          "value": "22",
+          "label": {
+            "en": "Soul sand valley",
+            "zh": "灵魂沙峡谷"
+          }
+        },
+        {
+          "value": "23",
+          "label": {
+            "en": "Basalt deltas",
+            "zh": "玄武岩三角洲"
           }
         }
       ]
@@ -224,6 +367,87 @@
           "label": {
             "en": "Off",
             "zh": "关"
+          }
+        }
+      ]
+    },
+    {
+      "key": "start",
+      "label": {
+        "en": "On next entry",
+        "zh": "下次进入"
+      },
+      "values": [
+        {
+          "value": "resume",
+          "label": {
+            "en": "Continue world",
+            "zh": "延续世界"
+          }
+        },
+        {
+          "value": "fresh",
+          "label": {
+            "en": "Random world",
+            "zh": "全新随机"
+          }
+        },
+        {
+          "value": "local-time-1",
+          "label": {
+            "en": "Local time",
+            "zh": "本地时间"
+          }
+        },
+        {
+          "value": "dawn",
+          "label": {
+            "en": "Dawn",
+            "zh": "日出"
+          }
+        },
+        {
+          "value": "noon",
+          "label": {
+            "en": "Noon",
+            "zh": "正午"
+          }
+        },
+        {
+          "value": "dusk",
+          "label": {
+            "en": "Dusk",
+            "zh": "日落"
+          }
+        },
+        {
+          "value": "night",
+          "label": {
+            "en": "Midnight",
+            "zh": "午夜"
+          }
+        }
+      ]
+    },
+    {
+      "key": "opening",
+      "label": {
+        "en": "First song",
+        "zh": "首曲"
+      },
+      "values": [
+        {
+          "value": "now",
+          "label": {
+            "en": "Immediate",
+            "zh": "立即播放"
+          }
+        },
+        {
+          "value": "original",
+          "label": {
+            "en": "Game delay",
+            "zh": "原版等待"
           }
         }
       ]

@@ -23,9 +23,7 @@ pub struct Place {
 }
 #[derive(Default)]
 pub struct Planner {
-    location: Option<(u64, u8, u8)>,
     due: [Option<u64>; 2],
-    local: Neighbourhood,
     mood: mood::Mood,
     travel: travel::Travel,
 }
@@ -42,20 +40,16 @@ pub(crate) fn trials(probability: f64) -> u64 {
     ((-fastrand::f64()).ln_1p() / (-probability).ln_1p()).floor() as u64 + 1
 }
 impl Planner {
-    pub fn poll(&mut self, p: Place) -> Frame {
-        let key = Some((p.site, p.scene, p.group));
-        if key != self.location {
-            self.travel
-                .begin(self.location, p, std::mem::take(&mut self.local));
-            self.location = key;
-            let mut rng = fastrand::Rng::with_seed(p.site);
-            let _ = rng.u8(..4);
-            let flow = match p.scene {
-                1 | 8 | 9 => false,
-                3 | 6 | 7 => rng.u8(1..=3) == 3,
-                _ => rng.u8(..8) == 3,
-            };
-            self.local = Neighbourhood::generate(p, flow, p.scene == 3 && rng.u8(..4) != 0);
+    pub(crate) fn advance(&mut self, target: Place, enabled: bool) -> (Place, Option<Frame>) {
+        if target.scene == 1 {
+            *self = Self::default();
+            return (target, None);
+        }
+        let p = self.travel.locate(target, enabled);
+        if !enabled {
+            self.mood = mood::Mood::default();
+            self.due = [None; 2];
+            return (p, None);
         }
         let wet = matches!(p.scene, 0 | 2 | 4..=7);
         let roof = fastrand::Rng::with_seed(p.site).u8(..4) == 0;
@@ -72,7 +66,7 @@ impl Planner {
             gains: [[1.; 2]; COUNT],
             wait: p.until,
         };
-        let light = self.travel.poll(p, &mut self.local, &mut frame);
+        let light = self.travel.poll(p, &mut frame);
         if p.storm && wet && p.rain {
             if self.due[0].is_some_and(|d| d <= p.elapsed) {
                 local::Point::lightning(&mut frame);
@@ -96,6 +90,40 @@ impl Planner {
         for deadline in self.due.into_iter().flatten() {
             frame.wait = frame.wait.min(deadline.saturating_sub(p.elapsed).max(1));
         }
-        frame
+        (p, Some(frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strike_on_a_dry_boundary_does_not_follow_the_listener_into_shelter() {
+        for scene in [3, 8, 9, 10, 11] {
+            let mut planner = Planner::default();
+            let mut place = Place {
+                group: 0,
+                scene: 2,
+                site: 12,
+                rain: true,
+                storm: true,
+                elapsed: 0,
+                until: 60000,
+            };
+            planner.advance(place, true);
+            place.scene = scene;
+            place.elapsed = 100;
+            planner.advance(place, true);
+            let thunder = 1 << (THUNDER - WATER);
+            for (ms, audible) in [(4099, true), (4100, false)] {
+                place.elapsed = ms;
+                planner.due[0] = Some(ms);
+                let frame = planner.advance(place, true).1.unwrap();
+                assert_eq!(frame.rain != 0, audible);
+                assert_eq!(frame.shots & thunder != 0, audible);
+                assert_eq!(planner.due[0].is_some(), audible);
+            }
+        }
     }
 }

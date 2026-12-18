@@ -4,12 +4,21 @@ def prepare(build):
     out = build.render("igmp-world", "ambience")
     rules = build.root / "rules"
     titles = dict(row.split(" ", 1) for row in (rules / "titles.tsv").read_text(encoding="utf8").splitlines())
+    credits = {title: artist for _, artist, title in (
+        row.split("\t") for row in (rules / "credits.tsv").read_text(encoding="utf8").splitlines())}
+    if set(credits) != set(titles.values()):
+        raise ValueError("credit list and playable titles differ")
     selected = set()
-    for row in (rules / "pools.tsv").read_text(encoding="utf8").splitlines():
-        group, _scene, digest, size, _weight, _gain = row.split()
-        if group == "0":
+    ambient = (rules / "pools.tsv").read_text(encoding="utf8").splitlines()
+    special = (rules / "special.tsv").read_text(encoding="utf8").splitlines()
+    layers = (rules / "layers.tsv").read_text(encoding="utf8").splitlines()
+    # Extra music is opt-in. It does not count towards the default listening size.
+    for index, row in enumerate(ambient + special + layers):
+        group, _scene, digest, size, *_ = row.split()
+        if index < len(ambient) and group == "0":
             selected.add(digest)
-        title = titles.get(digest, "")
+        name = titles.get(digest)
+        title = f"{name} · {credits[name]}" if name else ""
         build.assets[digest] = {
             "format": "encoded", "title": {"en": title, "zh": title},
             "source": {"type": "object", "origin": "https://resources.download.minecraft.net",
