@@ -198,7 +198,7 @@ fn unavailable_batch_rejoins_at_one_offset_with_no_premature_stop() {
         &mut s,
         frame,
         Event::Unavailable {
-            lanes: vec!["stem-0-b".into()],
+            lanes: vec!["stem-0-b-l".into()],
         },
     );
     assert!(reject.batches.is_empty() && reject.display.is_none());
@@ -218,13 +218,13 @@ fn unavailable_batch_rejoins_at_one_offset_with_no_premature_stop() {
                 } => {
                     assert_eq!((b.at_frame, offset_frames), (sync, sync));
                     assert!(choices[0].asset.starts_with("local-"));
-                    assert!(choices[1].asset.starts_with("demo-"));
+                    assert!(choices[3].asset.starts_with("demo-"));
                     resumed += 1;
                 }
             }
         }
     }
-    assert_eq!(resumed, 3);
+    assert_eq!(resumed, 6);
     assert_eq!(retry.display.unwrap().title.en, "Jazz / Disco / Disco");
 }
 
@@ -273,8 +273,8 @@ fn next_match_cancels_every_queued_lane_including_the_bridge() {
         }
     }
     assert!(cancelled.contains(&"bridge".into()));
-    assert_eq!(cancelled.len(), 7);
-    assert_eq!(played, ["demo-early-0-1"]);
+    assert_eq!(cancelled.len(), 13);
+    assert_eq!(played, ["demo-early-0-1"; 2]);
     assert_eq!(next.display.unwrap().title.zh, "序曲");
 }
 
@@ -392,7 +392,7 @@ fn level_changes_reuse_the_same_phase_and_wait_for_an_in_progress_swap() {
         assert_eq!(plan.batches.len(), 1);
         let batch = &plan.batches[0];
         assert_eq!(batch.at_frame, at);
-        assert_eq!(batch.actions.len(), 3);
+        assert_eq!(batch.actions.len(), 6);
         for action in &batch.actions {
             let Action::Play {
                 choices,
@@ -405,7 +405,7 @@ fn level_changes_reuse_the_same_phase_and_wait_for_an_in_progress_swap() {
             };
             assert_eq!(*offset_frames, at);
             assert_eq!(*fade_frames, 48000);
-            assert_eq!(choices[1].gain, 0.32 * gain);
+            assert_eq!(choices[3].gain, 0.32 * gain);
         }
     }
 }
@@ -619,5 +619,100 @@ fn bridge_envelopes_are_monotone_rate_independent_and_centered() {
             }
         }
         assert!(bridge.pickup(36_000, 24_000).is_empty());
+    }
+}
+
+#[test]
+fn stereo_stems_share_a_playhead_and_keep_their_pan_during_pickups() {
+    let mut s = Stage::default();
+    visit(&mut s, 0, opening(1));
+    for bridge in Bridge::ALL {
+        s.pickup = Some(bridge);
+        for at in [0, 5042, 48000 * 2] {
+            let pair = s.stem(1, b'D', at, 48000, 24000);
+            let mut sum = Vec::new();
+            for (side, action) in pair.iter().enumerate() {
+                let Action::Play {
+                    lane,
+                    choices,
+                    balance,
+                    motion,
+                    offset_frames,
+                    fade_frames,
+                    mode,
+                    ..
+                } = action
+                else {
+                    panic!()
+                };
+                let order = if side == 0 { ["l", "r"] } else { ["r", "l"] };
+                assert!(lane.ends_with(order[0]));
+                assert_eq!(choices[0].asset, format!("local-early-D-1-{}", order[0]));
+                assert_eq!(choices[1].asset, format!("local-early-D-1-{}", order[1]));
+                assert_eq!(choices[2].asset, "local-early-D-1");
+                assert_eq!(choices[3].asset, "demo-early-D-1");
+                assert_eq!((*offset_frames, *fade_frames), (at, 24000));
+                assert_eq!(*mode, Mode::Loop);
+                assert_eq!(balance[side], 1.);
+                assert_eq!(balance[1 - side], 0.);
+                assert!(motion.iter().all(|v| v[1 - side] == 0.));
+                let gains: Vec<_> = motion.iter().map(|v| v[side]).collect();
+                if side == 0 {
+                    sum = gains;
+                } else {
+                    assert_eq!(gains, sum);
+                }
+            }
+            assert_eq!(sum.is_empty(), at >= 96000);
+        }
+    }
+}
+
+#[test]
+fn entire_match_schedules_both_ears_in_the_same_batch() {
+    for seed in 0..64 {
+        let mut s = Stage::default();
+        let mut frame = 0;
+        loop {
+            let event = if frame == 0 {
+                opening(seed)
+            } else {
+                Event::Wake
+            };
+            let next = visit(&mut s, frame, event);
+            for batch in next.batches {
+                let mut left = vec![];
+                let mut right = vec![];
+                for a in batch.actions {
+                    let (lane, shape) = match a {
+                        Action::Play {
+                            lane,
+                            offset_frames,
+                            fade_frames,
+                            ..
+                        } => (lane, (1, offset_frames, fade_frames)),
+                        Action::Stop {
+                            lane, fade_frames, ..
+                        } => (lane, (2, 0, fade_frames)),
+                        Action::Cancel { lane } => (lane, (3, 0, 0)),
+                    };
+                    if lane == "bridge" {
+                        continue;
+                    }
+                    let (base, side) = lane.rsplit_once('-').unwrap();
+                    let out = match side {
+                        "l" => &mut left,
+                        "r" => &mut right,
+                        _ => panic!(),
+                    };
+                    out.push((base.to_string(), shape));
+                }
+                assert_eq!(left, right);
+            }
+            frame += next.wake_ms.unwrap() * 48;
+            if frame >= s.end {
+                break;
+            }
+        }
     }
 }

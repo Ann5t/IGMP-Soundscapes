@@ -8,7 +8,9 @@ def prepare(build):
         build.preload.append(key)
         if not key.startswith("demo-bridge-"):
             stem = key.removeprefix("demo-")
-            build.assets[f"local-{stem}"] = {
-                "format": "pcm", "source": {"type": "import", "name": f"{stem}.pcm"}
-            }
+            for suffix in ("", "-l", "-r"):
+                name = f"{stem}{suffix}"
+                build.assets[f"local-{name}"] = {
+                    "format": "pcm", "source": {"type": "import", "name": f"{name}.pcm"}
+                }
     build.art("stage", "remix")

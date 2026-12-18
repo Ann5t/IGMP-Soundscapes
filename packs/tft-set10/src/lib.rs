@@ -57,12 +57,9 @@ fn caption(parts: [u8; 3], name: fn(u8) -> &'static str) -> String {
     labels.join(" / ")
 }
 
-fn lane(role: usize, slot: bool) -> String {
-    if slot {
-        format!("stem-{role}-b")
-    } else {
-        format!("stem-{role}")
-    }
+fn lanes(role: usize, slot: bool) -> [String; 2] {
+    let bank = if slot { "-b" } else { "" };
+    ["l", "r"].map(|side| format!("stem-{role}{bank}-{side}"))
 }
 
 fn stop(lane: String, fade_frames: u32, curve: &[f32]) -> Action {
@@ -110,7 +107,11 @@ fn push(plan: &mut Plan, at: u64, cmd: Action) {
 
 fn clear(plan: &mut Plan, at: u64, fade: u32, curve: &[f32], cancel_at: Option<u64>) {
     let lanes = (0..3)
-        .flat_map(|r| [lane(r, false), lane(r, true)])
+        .flat_map(|r| {
+            [false, true]
+                .into_iter()
+                .flat_map(move |slot| lanes(r, slot))
+        })
         .chain(std::iter::once("bridge".to_owned()));
     for key in lanes {
         if let Some(now) = cancel_at {
@@ -159,28 +160,55 @@ impl Stage {
         }
     }
 
-    fn stem(&self, role: usize, key: u8, at: u64, rate: u32, fade: u32) -> Action {
+    fn stem(&self, role: usize, key: u8, at: u64, rate: u32, fade: u32) -> [Action; 2] {
         let name = format!("{}-{}-{role}", self.clock.section.bank(), key as char);
-        // Leave headroom for temporarily overlapping attacks and releases.
-        let choices = vec![
-            Choice::new(format!("local-{name}"), 0.20 * self.level),
-            Choice::new(format!("demo-{name}"), 0.32 * self.level),
-        ];
-        let lane = lane(role, self.slots[role]);
         let position = self.clock.position(at - self.start, rate);
-        let mut action = play(lane, choices, Mode::Loop, position, fade);
-        if let Some(bridge) = self.pickup
-            && let Action::Play { motion, .. } = &mut action
-        {
-            *motion = bridge.pickup(at.saturating_sub(self.start + self.clock.start), rate);
-        }
-        action
+        let envelope = self
+            .pickup
+            .map(|bridge| bridge.pickup(at.saturating_sub(self.start + self.clock.start), rate));
+        // API 1 streams one mono PCM per loop. Pan the two halves of the
+        // same stem in one batch. One missing half collapses to the other
+        // in both ears. With neither, r4-r7 mono and demo loops still work.
+        let [left, right] = lanes(role, self.slots[role]);
+        [(left, 0), (right, 1)].map(|(lane, side)| {
+            let channels = ["l", "r"];
+            let primary = channels[side];
+            let alternate = channels[1 - side];
+            let choices = vec![
+                Choice::new(format!("local-{name}-{primary}"), 0.20 * self.level),
+                Choice::new(format!("local-{name}-{alternate}"), 0.20 * self.level),
+                Choice::new(format!("local-{name}"), 0.20 * self.level),
+                Choice::new(format!("demo-{name}"), 0.32 * self.level),
+            ];
+            let mut action = play(lane, choices, Mode::Loop, position, fade);
+            if let Action::Play {
+                balance, motion, ..
+            } = &mut action
+            {
+                // Nonempty motion replaces the static balance in API 1.
+                // Keep the opposite ear silent throughout every pickup.
+                balance[1 - side] = 0.;
+                if let Some(samples) = &envelope {
+                    *motion = samples
+                        .iter()
+                        .map(|v| {
+                            let mut pair = *v;
+                            pair[1 - side] = 0.;
+                            pair
+                        })
+                        .collect();
+                }
+            }
+            action
+        })
     }
 
     fn ensemble(&self, plan: &mut Plan, at: u64, rate: u32, fade: u32) {
         for (role, &key) in self.target.iter().enumerate() {
             if key != 0 {
-                push(plan, at, self.stem(role, key, at, rate, fade));
+                for action in self.stem(role, key, at, rate, fade) {
+                    push(plan, at, action);
+                }
             }
         }
     }
@@ -198,14 +226,18 @@ impl Stage {
         if s.key != 0 {
             let at = (self.start + s.start).max(input.frame);
             debug_assert_eq!(self.clock, s.clock);
-            push(plan, at, self.stem(s.role, s.key, at, input.rate, s.fade));
+            for action in self.stem(s.role, s.key, at, input.rate, s.fade) {
+                push(plan, at, action);
+            }
         }
         if old != 0 {
-            push(
-                plan,
-                (self.start + s.sync).max(input.frame),
-                stop(lane(s.role, from), s.fade, &[]),
-            );
+            for lane in lanes(s.role, from) {
+                push(
+                    plan,
+                    (self.start + s.sync).max(input.frame),
+                    stop(lane, s.fade, &[]),
+                );
+            }
         }
     }
 
