@@ -18,14 +18,82 @@ pub struct Landscape {
     rain: u8,
     nature: bool,
     music_rng: fastrand::Rng,
+    menu: Option<PendingMenu>,
     began: u64,
     next: Option<u64>,
     wake_at: Option<u64>,
     saved_at: u64,
-    shown: Option<i32>,
+    shown: Option<(i32, u8)>,
+    before: Mix,
+    retry: bool,
 }
 
-fn display(code: i32) -> Display {
+/// Only these output decisions need to be restored if a batch is rejected.
+/// Do not rewind the world clock or replay one-shots.
+#[derive(Clone, Copy, Default)]
+struct Mix {
+    group: u8,
+    nature: bool,
+    menu_music: bool,
+    rain: u8,
+}
+
+struct PendingMenu {
+    at: u64,
+    rules: Rules,
+    gap_end: Option<u64>,
+}
+
+impl Landscape {
+    fn selection(&mut self, event: &Event, now: u64) -> Option<(Rules, bool)> {
+        match event {
+            Event::Open { settings, .. } | Event::Change { settings } => {
+                let rules = Rules::from_settings(settings);
+                if !rules.menu() || self.rules.menu() || matches!(event, Event::Open { .. }) {
+                    self.menu = None;
+                    let nature = !rules.menu() && settings.get("nature").is_none_or(|v| v != "off");
+                    return Some((rules, nature));
+                }
+                // The location button cycles through Menu on its way to Forest.
+                // Hold the current mix briefly so a second tap can pass through
+                // without redrawing the next song or restarting the rain.
+                let pending = self.menu.get_or_insert_with(|| {
+                    let mut rng =
+                        fastrand::Rng::with_seed(self.music_rng.get_seed().rotate_left(17) ^ now);
+                    let delay = if self.next.is_some() {
+                        250
+                    } else {
+                        (rng.u64(0..=10) * 50).max(250)
+                    };
+                    PendingMenu {
+                        at: now.saturating_add(delay),
+                        rules,
+                        gap_end: self.next,
+                    }
+                });
+                pending.rules = rules;
+                // The limit is measured from the tap, not the end of the grace period.
+                if let Some(end) = &mut pending.gap_end {
+                    *end = (*end).min(now.saturating_add(rules.max_gap_ms()));
+                    pending.at = pending.at.min(*end);
+                }
+            }
+            Event::Checkpoint => return None,
+            _ => {}
+        }
+        if let Some(p) = &self.menu
+            && (p.at <= now || matches!(event, Event::Next))
+        {
+            let rules = p.rules;
+            self.next = Some(p.gap_end.unwrap_or(now));
+            self.menu = None;
+            return Some((rules, false));
+        }
+        None
+    }
+}
+
+fn display(code: i32, destination: u8) -> Display {
     let scene = ((code - 1000) / 100) as usize;
     let period = (code / 10 % 10) as usize;
     let weather = match scene {
@@ -39,7 +107,7 @@ fn display(code: i32) -> Display {
         2 => "storm",
         _ => ["noon", "lake", "night", "dawn"][period],
     };
-    let en = [
+    let names_en = [
         "Plains",
         "Menu",
         "Forest",
@@ -52,8 +120,8 @@ fn display(code: i32) -> Display {
         "Badlands",
         "Grove",
         "Snowy slopes",
-    ][scene];
-    let zh = [
+    ];
+    let names_zh = [
         "平原",
         "菜单",
         "森林",
@@ -66,8 +134,15 @@ fn display(code: i32) -> Display {
         "恶地",
         "雪林",
         "积雪山坡",
-    ][scene];
-    let detail = if scene == 1 {
+    ];
+    let (en, zh) = (names_en[scene], names_zh[scene]);
+    let to = usize::from(destination);
+    let detail = if scene != to {
+        Text::new(
+            format!("{en} to {}", names_en[to]),
+            format!("{zh} · 前往{}", names_zh[to]),
+        )
+    } else if scene == 1 {
         Text::new(en, zh)
     } else {
         Text::new(
@@ -192,9 +267,9 @@ impl Soundscape for Landscape {
             if lanes.iter().any(|v| v == "music") {
                 self.next = Some(now.saturating_add(2000));
             }
-            if lanes.iter().any(|v| v == "rain") {
-                self.rain = 0;
-            }
+            self.rain = self.before.rain;
+            self.shown = None;
+            self.retry = true;
             // A failed batch replaces the whole alarm. Respect any earlier
             // song or weather transition while retrying the missing voices.
             let due = self
@@ -207,57 +282,78 @@ impl Soundscape for Landscape {
             plan.wake_ms = Some(due.saturating_sub(now).clamp(1, 2000));
             return plan;
         }
+        if matches!(input.event, Event::Checkpoint) {
+            let world = self.world.as_mut().expect("open first");
+            world.environment(now, self.rules);
+            plan.state = Some(world.checkpoint());
+            self.saved_at = now;
+            return plan;
+        }
+        if !std::mem::take(&mut self.retry) {
+            self.before = Mix {
+                group: self.rules.group(),
+                nature: self.nature,
+                menu_music: self.rules.menu() && self.next.is_none(),
+                rain: self.rain,
+            };
+        }
+        let selection = self.selection(&input.event, now);
         let world = self.world.as_mut().expect("open first");
-        if let Event::Open { settings, .. } | Event::Change { settings } = &input.event {
-            let rules = Rules::from_settings(settings);
-            let nature = rules.scene() != 1 && settings.get("nature").is_none_or(|v| v != "off");
-            let prepare = matches!(input.event, Event::Open { .. })
-                || self.rules.group() != rules.group()
-                || self.nature != nature;
-            // Clamp the existing countdown. Do not re-roll it on a setting
-            // change, delay a sooner start, or interrupt a playing track.
+        if let Some((rules, nature)) = selection {
+            if self.rules.menu() && !rules.menu() && self.next.is_none() {
+                let gap = self
+                    .rules
+                    .leaving_menu_ms(now.saturating_sub(self.began), &mut self.music_rng);
+                self.next = Some(now.saturating_add(gap));
+            }
+            // A change during a gap can shorten it but never postpone it.
             if let Some(next) = &mut self.next {
                 *next = (*next).min(now.saturating_add(rules.max_gap_ms()));
-            }
-            if self.nature && !nature {
-                self.planner = Planner::default();
-                for kind in WATER..=local::LAST {
-                    actions.push(Action::Stop {
-                        lane: format!("source-{kind}"),
-                        fade_frames: input.rate / 8,
-                        curve: vec![],
-                    });
-                }
             }
             self.rules = rules;
             self.nature = nature;
             world.apply(now, rules);
-            if prepare {
-                plan.prepare = rules.prepare(nature);
-                let n = if nature { local::LAST } else { 0 };
-                let backups = [1, 2]
-                    .into_iter()
-                    .chain(RAIN..=n)
-                    .map(|k| format!("preview-{k}"));
-                plan.prepare.splice(..0, backups);
+        }
+        if self.before.menu_music && !self.rules.menu() {
+            actions.push(Action::Stop {
+                lane: "music".into(),
+                fade_frames: input.rate / 10,
+                curve: vec![],
+            });
+        }
+        if self.before.nature && !self.nature {
+            for kind in WATER..=local::LAST {
+                actions.push(Action::Stop {
+                    lane: format!("source-{kind}"),
+                    fade_frames: input.rate / 8,
+                    curve: vec![],
+                });
             }
         }
-        let place = world.environment(now, self.rules);
-        let checkpoint = matches!(input.event, Event::Checkpoint);
-        let snapshot = world.snapshot(self.rules);
-        if checkpoint || self.shown != Some(snapshot) || now.saturating_sub(self.saved_at) >= 60000
+        if matches!(input.event, Event::Open { .. })
+            || self.before.group != self.rules.group()
+            || self.before.nature != self.nature
         {
+            plan.prepare = self.rules.prepare(self.nature);
+            let n = if self.nature { local::LAST } else { 0 };
+            let backups = [1, 2]
+                .into_iter()
+                .chain(RAIN..=n)
+                .map(|k| format!("preview-{k}"));
+            plan.prepare.splice(..0, backups);
+        }
+        let target = world.environment(now, self.rules);
+        let (place, environment) = self.planner.advance(target, self.nature);
+        let snapshot = (world.snapshot(place.scene), target.scene);
+        if self.shown != Some(snapshot) || now.saturating_sub(self.saved_at) >= 60000 {
             plan.state = Some(world.checkpoint());
             self.saved_at = now;
         }
-        if checkpoint {
-            return plan;
-        }
         if self.shown != Some(snapshot) {
-            plan.display = Some(display(snapshot));
+            plan.display = Some(display(snapshot.0, snapshot.1));
             self.shown = Some(snapshot);
         }
-        if matches!(&input.event,Event::Ended{lane} if lane=="music") {
+        if self.next.is_none() && matches!(&input.event, Event::Ended { lane } if lane == "music") {
             let gap = self
                 .rules
                 .gap(now.saturating_sub(self.began), self.music_rng.f64());
@@ -287,12 +383,16 @@ impl Soundscape for Landscape {
                 bed: None,
             });
         }
-        let mut wait = self.next.map(|t| t - now);
+        let mut wait = self
+            .next
+            .into_iter()
+            .chain(self.menu.as_ref().map(|m| m.at))
+            .min()
+            .map(|t| t - now);
         let mut rain = 0;
         if place.scene != 1 {
             let mut due = place.until;
-            if self.nature {
-                let frame = self.planner.poll(place);
+            if let Some(frame) = environment {
                 rain = frame.rain;
                 due = frame.wait;
                 for (i, &gain) in frame.gains.iter().enumerate() {
@@ -305,7 +405,7 @@ impl Soundscape for Landscape {
             }
             wait = Some(due.max(1).min(wait.unwrap_or(u64::MAX)));
         }
-        if self.rain != rain {
+        if self.rain != rain || (rain != 0 && !self.rules.same_pool(self.before.group, rain)) {
             if self.rain != 0 {
                 actions.push(Action::Stop {
                     lane: "rain".into(),

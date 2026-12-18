@@ -3,13 +3,54 @@ use super::{Frame, Neighbourhood, Place, mood};
 const MS: u64 = 8000;
 const LENGTH: i32 = 24;
 pub(crate) const STEP: f32 = LENGTH as f32 * 50. / MS as f32;
+/// An endpoint owns its sound sources. A manual biome choice can change
+/// scene without changing the world's site seed.
+struct Site {
+    seed: u64,
+    scene: u8,
+    group: Option<u8>,
+    local: Neighbourhood,
+}
+
+impl Site {
+    fn matches(&self, p: Place) -> bool {
+        self.seed == p.site && self.scene == p.scene
+    }
+
+    fn prepare(&mut self, p: Place, enabled: bool) -> bool {
+        let group = enabled.then_some(p.group);
+        if self.group == group {
+            return false;
+        }
+        self.group = group;
+        self.local = if enabled {
+            let p = Place {
+                site: self.seed,
+                scene: self.scene,
+                ..p
+            };
+            let mut rng = fastrand::Rng::with_seed(p.site);
+            let _ = rng.u8(..4);
+            let flow = match p.scene {
+                1 | 8 | 9 => false,
+                3 | 6 | 7 => rng.u8(1..=3) == 3,
+                _ => rng.u8(..8) == 3,
+            };
+            Neighbourhood::generate(p, flow, p.scene == 3 && rng.u8(..4) != 0)
+        } else {
+            Neighbourhood::default()
+        };
+        true
+    }
+}
+
 struct Crossing {
-    old: Neighbourhood,
-    sky: u8,
+    old: Site,
     start: u64,
 }
 #[derive(Default)]
 pub(super) struct Travel {
+    destination: Option<Site>,
     crossing: Option<Crossing>,
     cached: Option<(i32, i64)>,
 }
@@ -27,31 +68,66 @@ fn sky(site: u64, scene: u8, local: &Neighbourhood) -> u8 {
     }
 }
 impl Travel {
-    pub fn begin(&mut self, key: Option<(u64, u8, u8)>, p: Place, old: Neighbourhood) {
-        self.cached = None;
-        self.crossing = key.and_then(|(site, scene, group)| {
-            if site == p.site || group != p.group || scene == 1 || p.scene == 1 {
-                return None;
+    /// Use the nearer endpoint for discrete biome rules. Both neighbourhoods
+    /// contribute light and positioned one-shots throughout the crossing.
+    pub fn locate(&mut self, mut p: Place, enabled: bool) -> Place {
+        if !self.destination.as_ref().is_some_and(|d| d.matches(p)) {
+            let origin = self
+                .crossing
+                .take()
+                .filter(|c| p.elapsed.saturating_sub(c.start) < MS / 2)
+                .map(|c| c.old)
+                .or_else(|| self.destination.take());
+            self.cached = None;
+            if origin.as_ref().is_some_and(|s| s.matches(p)) {
+                self.destination = origin;
+            } else {
+                self.crossing = origin.map(|old| Crossing {
+                    old,
+                    start: p.elapsed,
+                });
+                self.destination = Some(Site {
+                    seed: p.site,
+                    scene: p.scene,
+                    group: None,
+                    local: Neighbourhood::default(),
+                });
             }
-            Some(Crossing {
-                sky: sky(site, scene, &old),
-                old,
-                start: p.elapsed,
-            })
-        });
+        }
+        if self.destination.as_mut().unwrap().prepare(p, enabled) {
+            self.cached = None;
+        }
+        if let Some(c) = &mut self.crossing {
+            let age = p.elapsed.saturating_sub(c.start);
+            if age >= MS {
+                self.crossing = None;
+            } else {
+                if c.old.prepare(p, enabled) {
+                    self.cached = None;
+                }
+                if age < MS / 2 {
+                    if c.old.scene != p.scene {
+                        p.until = p.until.min(MS / 2 - age);
+                    }
+                    p.site = c.old.seed;
+                    p.scene = c.old.scene;
+                }
+            }
+        }
+        p
     }
-    pub fn poll(&mut self, p: Place, new: &mut Neighbourhood, frame: &mut Frame) -> i64 {
+
+    pub fn poll(&mut self, p: Place, frame: &mut Frame) -> i64 {
+        let destination = self.destination.as_mut().expect("locate before polling");
+        let new = &mut destination.local;
         let elapsed = self
             .crossing
             .as_ref()
             .map_or(MS, |c| p.elapsed.saturating_sub(c.start));
-        if elapsed >= MS {
-            self.crossing = None;
-        }
         let distance = elapsed.min(MS) as f32 * LENGTH as f32 / MS as f32;
         if let Some(c) = &mut self.crossing {
             frame.remaining = LENGTH as f32 - distance;
-            c.old.poll(p, frame, -distance);
+            c.old.local.poll(p, frame, -distance);
             // Re-evaluate light twice a second only while crossing.
             frame.wait = frame.wait.min(500 - elapsed % 500);
         }
@@ -63,7 +139,11 @@ impl Travel {
             return value;
         }
         let z = step * LENGTH / 16;
-        let sky_new = sky(p.site, p.scene, new);
+        let sky_new = sky(destination.seed, destination.scene, new);
+        let sky_old = self
+            .crossing
+            .as_ref()
+            .map_or(sky_new, |c| sky(c.old.seed, c.old.scene, &c.old.local));
         let mut rng = fastrand::Rng::with_seed(0xa817);
         let mut sum = 0;
         // Reuse the same 64 eye-relative probes so lighting doesn't flicker at rest.
@@ -72,9 +152,9 @@ impl Travel {
             let mut block = new.light(LENGTH - z, sample);
             let mut sky_light = sky_new;
             if let Some(c) = &self.crossing {
-                block = block.max(c.old.light(-z, sample));
+                block = block.max(c.old.local.light(-z, sample));
                 let along = (z + sample[2] * z.min(LENGTH - z) / 12).clamp(0, LENGTH);
-                sky_light = ((i32::from(c.sky) * (LENGTH - along) + i32::from(sky_new) * along)
+                sky_light = ((i32::from(sky_old) * (LENGTH - along) + i32::from(sky_new) * along)
                     / LENGTH) as u8;
             }
             sum += mood::rate(sky_light, block);

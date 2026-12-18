@@ -1,5 +1,6 @@
 use igmp_protocol::{Choice, Settings};
 
+#[derive(PartialEq)]
 struct Entry {
     id: &'static str,
     weight: u32,
@@ -33,6 +34,29 @@ impl Rules {
             self.0 / 3 % 4
         }
     }
+    pub fn same_pool(self, previous_group: u8, sound: u8) -> bool {
+        previous_group == self.group() || pool(previous_group, sound) == pool(self.group(), sound)
+    }
+
+    pub fn menu(self) -> bool {
+        self.scene() == 1
+    }
+
+    fn samples_while_playing(self) -> bool {
+        matches!(self.group(), 3 | 4 | 9)
+    }
+
+    /// Loading a world stops the menu track. Its existing countdown has
+    /// already been capped in the menu, before the world limit applies.
+    pub fn leaving_menu_ms(self, played_ms: u64, rng: &mut fastrand::Rng) -> u64 {
+        debug_assert!(self.menu());
+        if self.samples_while_playing() {
+            self.gap(played_ms, rng.f64())
+        } else {
+            self.max_gap_ms()
+        }
+    }
+
     fn gap_ticks(self) -> (u64, u64) {
         match (self.scene(), self.0 % 3) {
             (_, 2) => (100, 100),
@@ -49,7 +73,7 @@ impl Rules {
         if lo == hi {
             return lo * 50;
         }
-        let draws = if matches!(self.group(), 3 | 4 | 9) {
+        let draws = if self.samples_while_playing() {
             1 + played_ms / 50
         } else {
             1

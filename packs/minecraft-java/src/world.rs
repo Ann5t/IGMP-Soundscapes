@@ -193,8 +193,8 @@ impl World {
             until: ticks * 50 - s.time_ms % 50,
         }
     }
-    pub fn snapshot(&self, rules: Rules) -> i32 {
-        self.state.snapshot(self.scene(rules))
+    pub fn snapshot(&self, scene: u8) -> i32 {
+        self.state.snapshot(scene)
     }
     pub fn scene(&self, rules: Rules) -> u8 {
         if rules.auto() {
@@ -221,7 +221,7 @@ mod tests {
             let rules = Rules(0);
             assert_eq!(world.environment(0, rules).until, 17);
             assert!(world.environment(17, rules).until > 0);
-            assert_eq!(world.snapshot(rules) / 10 % 10, period);
+            assert_eq!(world.snapshot(world.scene(rules)) / 10 % 10, period);
         }
     }
     #[test]

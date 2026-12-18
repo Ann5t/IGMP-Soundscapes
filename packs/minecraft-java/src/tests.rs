@@ -165,6 +165,11 @@ fn pending_gap_obeys_each_scene_and_frequency_limit() {
                     _ => 1200000,
                 };
                 let expected = original.min(158011 + cap);
+                if scene == 2 {
+                    assert_eq!(p.wake_ms, Some(250));
+                    let menu = send(&mut g, 158261, Event::Wake);
+                    assert_eq!(menu.wake_ms, Some(expected - 158261));
+                }
                 assert_eq!(g.next, Some(expected), "{version} {scene} {interval}");
                 assert!(
                     p.wake_ms
@@ -230,11 +235,19 @@ fn menu_has_no_effect_downloads_and_returning_restores_weather() {
             settings: menu.clone(),
         },
     );
+    assert!(p.prepare.is_empty() && !stopped(&p, "rain"));
+    let p = send(&mut g, 15450, Event::Wake);
     assert!(p.batches.iter().flat_map(|b| &b.actions).any(|a|
         matches!(a, Action::Stop { lane, curve, .. } if lane == "rain" && curve == &rain::RELEASE)));
-    assert!(p.wake_ms.is_none());
+    // Loading the world stopped the menu track at 15 s. Re-entering
+    // during this gap keeps the alarm but need not poll for weather.
+    assert_eq!(p.wake_ms, Some(29550));
     let p = send(&mut g, 16000, Event::Change { settings: menu });
     assert!(p.batches.is_empty() && p.prepare.is_empty());
+    assert_eq!(p.wake_ms, Some(29000));
+    let p = send(&mut g, 45000, Event::Wake);
+    check_pool(&p, 0, 1);
+    assert!(p.wake_ms.is_none());
 }
 
 #[test]
@@ -297,3 +310,25 @@ fn weather_noise_does_not_change_the_next_song_or_gap() {
     assert_eq!(quiet.0, wet.0);
     assert_eq!(quiet.1, wet.1);
 }
+
+fn change(g: &mut Landscape, now: u64, settings: Settings) -> Plan {
+    send(g, now, Event::Change { settings })
+}
+
+fn stopped(plan: &Plan, voice: &str) -> bool {
+    plan.batches.iter().flat_map(|b| &b.actions).any(|a|
+        matches!(a, Action::Stop { lane, fade_frames, .. } if lane == voice && *fade_frames > 0))
+}
+
+fn check_pool(plan: &Plan, group: u8, scene: u8) {
+    let track = music(plan).expect("expected a track");
+    let options = Rules::from_settings(&options(group, 0, 0, false));
+    let mut rng = fastrand::Rng::with_seed(66);
+    let mut expected = options.choices(scene, &mut rng);
+    let mut actual = track[..track.len() - 2].to_vec();
+    actual.sort_by(|a, b| a.asset.cmp(&b.asset));
+    expected.sort_by(|a, b| a.asset.cmp(&b.asset));
+    assert_eq!(actual, expected);
+}
+
+mod transitions;
