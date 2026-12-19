@@ -64,7 +64,9 @@ fn optional_opening_hands_off_at_the_same_position_once_per_match() {
                     let side = ["l", "r"][count];
                     assert_eq!(*lane, format!("stem-1-{side}"));
                     assert_eq!(*offset_frames, pos);
-                    assert_eq!(choices[0].asset, format!("local-{expected}-{side}"));
+                    assert_eq!(choices[0].asset, format!("local-{expected}-wav"));
+                    assert_eq!(choices[1].asset, format!("local-{expected}-{side}"));
+                    assert_eq!(choices[choices.len() - 5].asset, "local-early-0-1-wav");
                     assert_eq!(choices.last().unwrap().asset, "demo-early-0-1");
                     count += 1;
                 }
@@ -158,10 +160,11 @@ fn all_short_cues_use_one_stereo_batch_with_a_nonblocking_fallback() {
             assert_eq!(*offset_frames, 0);
             assert_eq!((balance[side], balance[1 - side]), (1., 0.));
             let ears = ["l", "r"];
-            assert_eq!(choices[0].asset, format!("local-{name}-{}", ears[side]));
-            assert_eq!(choices[1].asset, format!("local-{name}-{}", ears[1 - side]));
-            assert_eq!(choices[2].asset, format!("local-{name}"));
-            assert_eq!(choices[3].asset, fallback);
+            assert_eq!(choices[0].asset, format!("local-{name}-wav"));
+            assert_eq!(choices[1].asset, format!("local-{name}-{}", ears[side]));
+            assert_eq!(choices[2].asset, format!("local-{name}-{}", ears[1 - side]));
+            assert_eq!(choices[3].asset, format!("local-{name}"));
+            assert_eq!(choices[4].asset, fallback);
         }
     }
 }
@@ -422,7 +425,7 @@ fn unavailable_batch_rejoins_at_one_offset_with_no_premature_stop() {
                 } => {
                     assert_eq!((b.at_frame, offset_frames), (sync, sync));
                     assert!(choices[0].asset.starts_with("local-"));
-                    assert!(choices[3].asset.starts_with("demo-"));
+                    assert!(choices.last().unwrap().asset.starts_with("demo-"));
                     resumed += 1;
                 }
             }
@@ -609,7 +612,7 @@ fn level_changes_reuse_the_same_phase_and_wait_for_an_in_progress_swap() {
             };
             assert_eq!(*offset_frames, at);
             assert_eq!(*fade_frames, 48000);
-            assert_eq!(choices[3].gain, 0.32 * gain);
+            assert_eq!(choices.last().unwrap().gain, 0.32 * gain);
         }
     }
 }
@@ -851,10 +854,11 @@ fn stereo_stems_share_a_playhead_and_keep_their_pan_during_pickups() {
                 };
                 let order = if side == 0 { ["l", "r"] } else { ["r", "l"] };
                 assert!(lane.ends_with(order[0]));
-                assert_eq!(choices[0].asset, format!("local-early-D-1-{}", order[0]));
-                assert_eq!(choices[1].asset, format!("local-early-D-1-{}", order[1]));
-                assert_eq!(choices[2].asset, "local-early-D-1");
-                assert_eq!(choices[3].asset, "demo-early-D-1");
+                assert_eq!(choices[0].asset, "local-early-D-1-wav");
+                assert_eq!(choices[1].asset, format!("local-early-D-1-{}", order[0]));
+                assert_eq!(choices[2].asset, format!("local-early-D-1-{}", order[1]));
+                assert_eq!(choices[3].asset, "local-early-D-1");
+                assert_eq!(choices[4].asset, "demo-early-D-1");
                 assert_eq!((*offset_frames, *fade_frames), (at, 24000));
                 assert_eq!(*mode, Mode::Loop);
                 assert_eq!(balance[side], 1.);

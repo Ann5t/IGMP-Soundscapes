@@ -159,12 +159,8 @@ fn only_the_selected_score_enters_the_prefetch_queue() {
         let track = music(&p).unwrap();
         assert!(p.display.as_ref().unwrap().detail.zh.starts_with(label));
         assert_eq!(p.prepare[0], track[0].asset);
-        assert!(
-            track
-                .iter()
-                .take(track.len() - 2)
-                .all(|c| p.prepare.contains(&c.asset))
-        );
+        let primary = primary_assets(&track[..track.len() - 2]);
+        assert!(primary.iter().all(|id| p.prepare.contains(id)));
         if scene != 13 {
             assert!(!old.contains(&track[0].asset));
         }
@@ -205,7 +201,8 @@ fn jukebox_eligibility_follows_the_client_registry_not_just_the_shared_index() {
     ];
     for (version, tracks) in cases {
         let p = open(&mut g, options(version, 14, 0, false));
-        assert_eq!(music(&p).unwrap().len(), tracks + 2);
+        let track = music(&p).unwrap();
+        assert_eq!(primary_assets(&track[..track.len() - 2]).len(), tracks);
         assert_eq!(p.prepare.len(), tracks + 2);
     }
     let a = open(&mut g, options(12, 14, 0, false));

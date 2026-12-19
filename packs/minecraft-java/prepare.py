@@ -9,14 +9,18 @@ def prepare(build):
     if set(credits) != set(titles.values()):
         raise ValueError("credit list and playable titles differ")
     selected = set()
+    preferred = {}
+    for row in (rules / "recordings.tsv").read_text(encoding="ascii").splitlines():
+        primary, spare, _, _ = row.split()
+        preferred[spare] = primary
     ambient = (rules / "pools.tsv").read_text(encoding="utf8").splitlines()
     special = (rules / "special.tsv").read_text(encoding="utf8").splitlines()
     layers = (rules / "layers.tsv").read_text(encoding="utf8").splitlines()
     # Extra music is opt-in. It does not count towards the default listening size.
     for index, row in enumerate(ambient + special + layers):
-        group, _scene, digest, size, *_ = row.split()
+        group, scene, digest, size, *_ = row.split()
         if index < len(ambient) and group == "0":
-            selected.add(digest)
+            selected.add(preferred.get(digest, digest) if int(scene) < 12 else digest)
         name = titles.get(digest)
         title = f"{name} · {credits[name]}" if name else ""
         build.assets[digest] = {

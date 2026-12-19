@@ -48,7 +48,7 @@ impl Bridge {
         }
     }
     pub fn samples(self) -> u64 {
-        // Transition lengths rounded once to samples of our 24 kHz PCM.
+        // Reference clock ticks, independent of the files' native rates.
         match self {
             Self::Enter => 34711,
             Self::Return => 48000,
@@ -104,9 +104,9 @@ impl Clock {
         marker + frame.saturating_sub(self.start)
     }
 
-    /// Take the first 24 kHz source sample at or after the rational beat.
+    /// Keep the historical 24,000 ticks/second beat grid at all source rates.
     /// Rounding on the output grid instead can shift every subsequent
-    /// section by half a source sample per bridge on a 48 kHz host.
+    /// section by half a reference tick per bridge on a 48 kHz host.
     pub fn beat(self, frame: u64, rate: u32) -> u64 {
         if frame <= self.start {
             return self.start;
@@ -177,7 +177,7 @@ impl Swap {
     }
 }
 
-// The optional opening pair has already reached the normal piano mix
+// The optional opening has already reached the normal piano mix
 // by this point. Its final second is a copy of the underlying early loop.
 pub(crate) fn opening_end(rate: u32) -> u64 {
     54 * u64::from(rate)

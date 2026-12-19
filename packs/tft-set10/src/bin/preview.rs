@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-const RATE: usize = 24_000;
+const RATE: usize = 48_000;
 // Bass, third, fifth, upper colour. The last early bar leads into the first.
 // 28 @ 140 and 32 @ 180 both span an integral number of PCM samples.
 const CHORDS: [[u8; 4]; 8] = [
@@ -216,7 +216,7 @@ fn render(late: bool, role: usize, key: u8) -> Vec<f32> {
 // transient decay have no dependency on a user's optional stems.
 fn link(bridge: Bridge) -> Vec<f32> {
     let mut seed = 1;
-    let n = bridge.samples() as usize;
+    let n = bridge.samples() as usize * RATE / 24_000;
     let (root, slope) = match bridge {
         Bridge::Enter => (164.81, 82.4),
         Bridge::Return => (246.94, -82.4),
@@ -304,7 +304,7 @@ mod tests {
         assert_eq!(signals.len(), 60);
         for bridge in Bridge::ALL {
             let clip = link(bridge);
-            assert_eq!(clip.len() as u64, bridge.samples());
+            assert_eq!(clip.len() as u64, bridge.samples() * RATE as u64 / 24_000);
             assert_eq!(clip[0], 0.);
             assert!(clip.last().unwrap().abs() < 0.001);
             assert!(clip.iter().any(|x| x.abs() > 0.1));

@@ -320,6 +320,18 @@ fn stopped(plan: &Plan, voice: &str) -> bool {
         matches!(a, Action::Stop { lane, fade_frames, .. } if lane == voice && *fade_frames > 0))
 }
 
+fn primary_assets(choices: &[Choice]) -> Vec<String> {
+    let alternates: std::collections::BTreeSet<_> = include_str!("../rules/recordings.tsv")
+        .lines()
+        .map(|r| r.split_whitespace().nth(1).unwrap())
+        .collect();
+    choices
+        .iter()
+        .filter(|c| !alternates.contains(c.asset.as_str()))
+        .map(|c| c.asset.clone())
+        .collect()
+}
+
 fn check_pool(plan: &Plan, group: u8, scene: u8) {
     let track = music(plan).expect("expected a track");
     let options = Rules::from_settings(&options(group, 0, 0, false));

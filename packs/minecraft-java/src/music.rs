@@ -5,6 +5,7 @@ struct Entry {
     id: &'static str,
     weight: u32,
     gain: f32,
+    alternate: Option<(&'static str, f32)>,
 }
 struct Layer {
     id: &'static str,
@@ -39,7 +40,11 @@ impl LastTrack {
             && let Some(last) = self.title
             && let Some(at) = choices.iter().position(|c| title(c) == Some(last))
         {
-            choices[at..].rotate_left(1);
+            let count = choices[at..]
+                .iter()
+                .take_while(|c| title(c) == Some(last))
+                .count();
+            choices[at..].rotate_left(count);
         }
         self.title = choices.first().and_then(title);
         // The two local previews use slots 1 and 2.
@@ -249,6 +254,9 @@ impl Rules {
             };
             let e = pool.swap_remove(i);
             ordered.push(Choice::new(e.id, e.gain));
+            if let Some((id, gain)) = e.alternate {
+                ordered.push(Choice::new(id, gain));
+            }
         }
         ordered
     }
@@ -331,6 +339,78 @@ mod tests {
         for entry in POOLS.iter().chain(SPECIAL).flat_map(|p| p.iter()) {
             if let Some(old) = seen.insert(tag(entry.id), entry.id) {
                 assert_eq!(old, entry.id);
+            }
+        }
+    }
+
+    #[test]
+    fn every_edition_draws_once_and_prefetches_only_the_preferred_recording() {
+        use std::collections::{BTreeMap, BTreeSet};
+        let variants: BTreeMap<_, _> = include_str!("../rules/recordings.tsv")
+            .lines()
+            .map(|row| {
+                let mut r = row.split_ascii_whitespace();
+                let best = r.next().unwrap();
+                let spare = r.next().unwrap();
+                assert!(
+                    r.next().unwrap().parse::<u32>().unwrap() > r.next().unwrap().parse().unwrap()
+                );
+                (best, spare)
+            })
+            .collect();
+        let backup: BTreeSet<_> = variants.values().copied().collect();
+        let mut seen = BTreeSet::new();
+        for version in 0..=12 {
+            for location in 1..=23 {
+                let r = Rules {
+                    version,
+                    location,
+                    ..Rules::default()
+                };
+                let queue = r.prepare(true);
+                assert!(!queue.iter().any(|id| backup.contains(id.as_str())));
+                let options = r.choices(r.scene(), &mut fastrand::Rng::with_seed(29));
+                let mut files = options.iter();
+                let mut selected = BTreeSet::new();
+                while let Some(best) = files.next() {
+                    let name = title(best).unwrap();
+                    assert!(selected.insert(name));
+                    assert!(queue.contains(&best.asset));
+                    if let Some(&id) = variants.get(best.asset.as_str()) {
+                        let alt = files.next().unwrap();
+                        assert_eq!(alt.asset, id);
+                        assert_eq!(title(alt), Some(name));
+                        assert!(!queue.contains(&alt.asset));
+                        seen.insert(id);
+                    }
+                }
+                assert_eq!(selected.len(), r.music_pool(r.scene()).len());
+            }
+        }
+        assert_eq!(seen, backup);
+    }
+
+    #[test]
+    fn preferred_source_can_be_older_or_newer_and_skips_as_one_song() {
+        for group in [0, 7] {
+            let r = Rules {
+                version: group,
+                ..Rules::default()
+            };
+            let options = r.choices(0, &mut fastrand::Rng::with_seed(7));
+            for (name, primary, spare) in [
+                ("Featherfall", "c497c8c1", "0c62057c"),
+                ("Sweden", "be9b1492", "14ae57a6"),
+            ] {
+                let mut last = LastTrack {
+                    title: Some(name),
+                    preview: 1,
+                };
+                let skipped = last.select(options.clone(), 1, true);
+                let end = skipped.len() - 2;
+                assert!(skipped[end - 2].asset.starts_with(primary));
+                assert!(skipped[end - 1].asset.starts_with(spare));
+                assert_ne!(title(&skipped[0]), Some(name));
             }
         }
     }

@@ -71,16 +71,19 @@ fn stop(lane: String, fade_frames: u32, curve: &[f32]) -> Action {
     }
 }
 
-// API 1 opens one mono PCM per voice. Try the matching ear first, then
-// duplicate the other ear, then fall back to mono or the built-in asset.
+// Both lanes first read their own channel of the same native-rate WAV.
+// Keep paired and mono PCM imports usable when a WAV is missing or bad.
 fn choices(name: &str, side: usize, gain: f32, fallback: Choice, opening: bool) -> Vec<Choice> {
     let ears = ["l", "r"];
     let order = [ears[side], ears[1 - side]];
     let local = |id: &str| order.map(|ch| Choice::new(format!("local-{id}-{ch}"), gain));
-    let mut files = Vec::with_capacity(if opening { 6 } else { 4 });
+    let wave = |id: &str| Choice::new(format!("local-{id}-wav"), gain);
+    let mut files = Vec::with_capacity(if opening { 8 } else { 5 });
     if opening {
+        files.push(wave("opening"));
         files.extend(local("opening"));
     }
+    files.push(wave(name));
     files.extend(local(name));
     files.push(Choice::new(format!("local-{name}"), gain));
     files.push(fallback);

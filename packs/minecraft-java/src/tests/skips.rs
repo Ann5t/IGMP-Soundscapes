@@ -141,6 +141,11 @@ fn skip_preserves_alternative_order_and_keeps_a_single_track_playable() {
     let only = recent.select(vec![prior.clone()], 2, true);
     assert_eq!(only[0], prior);
     let other = recent.select(options.clone(), 2, true);
-    assert_eq!(&other[..options.len() - 1], &options[1..]);
-    assert_eq!(other[options.len() - 1], prior);
+    let n = if primary_assets(&options[1..2]).is_empty() {
+        2
+    } else {
+        1
+    };
+    assert_eq!(&other[..options.len() - n], &options[n..]);
+    assert_eq!(&other[options.len() - n..options.len()], &options[..n]);
 }
