@@ -83,6 +83,31 @@ fn natural_ends_keep_the_original_weighted_draws_including_repeats() {
 }
 
 #[test]
+fn a_rejected_skip_retries_the_same_choices_without_advancing_the_music_lottery() {
+    let mut control = Landscape::default();
+    let mut g = Landscape::default();
+    for world in [&mut g, &mut control] {
+        open(world, options(0, 2, 0, false));
+    }
+    let first = send(&mut control, 10, Event::Next);
+    let mut attempt = send(&mut g, 10, Event::Next);
+    for now in [10, 2010] {
+        assert_eq!(music(&attempt), music(&first));
+        send(
+            &mut g,
+            now,
+            Event::Unavailable {
+                lanes: vec!["music".into()],
+            },
+        );
+        attempt = send(&mut g, now + 2000, Event::Wake);
+    }
+    assert_eq!(music(&attempt), music(&first));
+    let next = send(&mut g, 5010, Event::Next);
+    assert_eq!(music(&next), music(&send(&mut control, 5010, Event::Next)));
+}
+
+#[test]
 fn failed_skip_does_not_mark_the_rejected_song_as_played() {
     let mut g = Landscape::default();
     let initial = open(&mut g, options(0, 2, 0, false));

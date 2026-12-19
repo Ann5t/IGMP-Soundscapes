@@ -221,6 +221,7 @@ fn missing_menu_audio_does_not_leave_rain_or_stale_details_after_recovery() {
     let retry = send(&mut g, 2600, Event::Wake);
     assert!(stopped(&retry, "rain") && stopped(&retry, "source-20"));
     check_pool(&retry, 0, 1);
+    assert_eq!(music(&retry), music(&attempt));
     assert_eq!(retry.display.unwrap().detail.zh, "菜单");
     assert_eq!(retry.prepare, attempt.prepare);
     let after = send(&mut g, 2700, Event::Wake);

@@ -29,6 +29,7 @@ pub struct Landscape {
     shown: Option<(i32, u8)>,
     before: Mix,
     retry: bool,
+    retry_skip: bool,
 }
 
 /// Only these output decisions need to be restored if a batch is rejected.
@@ -39,6 +40,8 @@ struct Mix {
     nature: bool,
     menu_music: bool,
     track: music::LastTrack,
+    music_seed: u64,
+    skipped: bool,
     rain: u8,
 }
 
@@ -284,6 +287,10 @@ impl Soundscape for Landscape {
             && !self.zone.unavailable(now, lanes)
         {
             if lanes.iter().any(|v| v == "music") {
+                // Reuse the draw for a rejected cue. Keep the world running
+                // and consult the current pool if the listener has moved.
+                self.music_rng = fastrand::Rng::with_seed(self.before.music_seed);
+                self.retry_skip = self.before.skipped;
                 self.next = Some(now.saturating_add(2000));
             }
             self.rain = self.before.rain;
@@ -315,6 +322,8 @@ impl Soundscape for Landscape {
                 nature: self.nature,
                 menu_music: self.rules.menu() && self.next.is_none(),
                 track: self.track,
+                music_seed: self.music_rng.get_seed(),
+                skipped: false,
                 rain: self.rain,
             };
         }
@@ -419,14 +428,17 @@ impl Soundscape for Landscape {
         {
             self.next = None;
             self.began = now;
+            self.before.music_seed = self.music_rng.get_seed();
+            self.before.skipped =
+                std::mem::take(&mut self.retry_skip) || matches!(input.event, Event::Next);
             let choices = self.track.select(
                 self.rules.choices(place.scene, &mut self.music_rng),
                 self.music_rng.u8(1..=2),
-                matches!(input.event, Event::Next),
+                self.before.skipped,
             );
-            // On a score change the first new track may still be missing.
-            // Give it a head start over ambient files and the rest of the set.
-            if switch_score
+            // A cold start can be playing a short preview, just like a
+            // score change. Move the chosen song within this set only.
+            if !plan.prepare.is_empty()
                 && let Some(first) = choices.first()
                 && let Some(at) = plan.prepare.iter().position(|id| *id == first.asset)
             {

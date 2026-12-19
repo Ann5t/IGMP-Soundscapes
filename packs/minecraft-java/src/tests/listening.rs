@@ -118,6 +118,25 @@ fn every_fixed_scene_has_its_own_pool_and_never_roams() {
 }
 
 #[test]
+fn the_opening_score_comes_before_the_rest_of_the_offline_set() {
+    for version in 0..=12 {
+        for scene in 0..=23 {
+            for nature in [false, true] {
+                let mut g = Landscape::default();
+                let p = open(&mut g, options(version, scene, 0, nature));
+                let first = &music(&p).unwrap()[0].asset;
+                assert_eq!(
+                    p.prepare.first(),
+                    Some(first),
+                    "version {version}, scene {scene}, nature {nature}"
+                );
+                assert_eq!(p.prepare.iter().filter(|id| *id == first).count(), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn only_the_selected_score_enters_the_prefetch_queue() {
     let mut g = Landscape::default();
     let world = open(&mut g, options(0, 1, 0, true));
