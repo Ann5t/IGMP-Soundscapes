@@ -44,6 +44,210 @@ fn changes(marks: &[Mark]) -> Vec<Swap> {
 }
 
 #[test]
+fn optional_opening_hands_off_at_the_same_position_once_per_match() {
+    for rate in [24000, 48000] {
+        let mut stage = Stage::default();
+        let start = 487;
+        let cut = start + 54 * u64::from(rate);
+        let first = stage.handle(input(start, rate, opening(383)));
+        let check = |plan: &Plan, at, pos, expected: &str| {
+            let batch = plan.batches.iter().find(|b| b.at_frame == at).unwrap();
+            let mut count = 0;
+            for action in &batch.actions {
+                if let Action::Play {
+                    lane,
+                    offset_frames,
+                    choices,
+                    ..
+                } = action
+                {
+                    let side = ["l", "r"][count];
+                    assert_eq!(*lane, format!("stem-1-{side}"));
+                    assert_eq!(*offset_frames, pos);
+                    assert_eq!(choices[0].asset, format!("local-{expected}-{side}"));
+                    assert_eq!(choices.last().unwrap().asset, "demo-early-0-1");
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 2);
+        };
+        check(&first, start, 0, "opening");
+        let end = stage.handle(input(cut, rate, Event::Wake));
+        check(&end, cut, cut - start, "early-0-1");
+        assert_eq!(end.batches.len(), 1);
+        assert!(
+            stage
+                .handle(input(cut, rate, Event::Wake))
+                .batches
+                .is_empty()
+        );
+        for offset in [0, 32, 55] {
+            let frame = start + (60 + offset) * u64::from(rate);
+            if offset == 0 {
+                check(
+                    &stage.handle(input(frame, rate, Event::Next)),
+                    frame,
+                    0,
+                    "opening",
+                );
+            } else {
+                let rejected =
+                    stage.handle(input(frame, rate, Event::Unavailable { lanes: vec![] }));
+                let wake = frame + rejected.wake_ms.unwrap() * u64::from(rate) / 1000;
+                let retry = stage.handle(input(wake, rate, Event::Wake));
+                let at = retry.batches.last().unwrap().at_frame;
+                check(
+                    &retry,
+                    at,
+                    at - stage.start,
+                    if offset < 54 { "opening" } else { "early-0-1" },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn every_observed_opening_gives_the_piano_time_to_rejoin() {
+    let corpus = sim::Corpus::default();
+    for seed in 0..512 {
+        let p = corpus.simulate(seed, None);
+        assert!(
+            p.events
+                .iter()
+                .take_while(|e| e.ds < 550)
+                .all(|e| e.parts == INTRO)
+        );
+        assert_eq!(
+            score::compile(&p.events, p.end, 24000)
+                .iter()
+                .filter(|m| matches!(m.cue, Cue::ResumePiano))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn all_short_cues_use_one_stereo_batch_with_a_nonblocking_fallback() {
+    for (name, fallback) in [
+        ("bridge-in", Bridge::Enter.asset()),
+        ("bridge-back", Bridge::Return.asset()),
+        ("bridge-tempo", Bridge::Tempo.asset()),
+        ("elimination", "no-cue"),
+    ] {
+        let mut p = Plan::default();
+        shot(&mut p, 1103, name, fallback);
+        assert_eq!(p.batches.len(), 1);
+        assert_eq!(p.batches[0].at_frame, 1103);
+        assert_eq!(p.batches[0].actions.len(), 2);
+        for (side, action) in p.batches[0].actions.iter().enumerate() {
+            let Action::Play {
+                lane,
+                balance,
+                mode,
+                choices,
+                offset_frames,
+                ..
+            } = action
+            else {
+                panic!()
+            };
+            assert_eq!(lane, "bridge");
+            assert_eq!(*mode, Mode::Shot);
+            assert_eq!(*offset_frames, 0);
+            assert_eq!((balance[side], balance[1 - side]), (1., 0.));
+            let ears = ["l", "r"];
+            assert_eq!(choices[0].asset, format!("local-{name}-{}", ears[side]));
+            assert_eq!(choices[1].asset, format!("local-{name}-{}", ears[1 - side]));
+            assert_eq!(choices[2].asset, format!("local-{name}"));
+            assert_eq!(choices[3].asset, fallback);
+        }
+    }
+}
+
+#[test]
+fn only_a_confirmed_loss_ducks_the_mix_and_keeps_the_clock_running() {
+    let corpus = sim::Corpus::default();
+    let mut found = [false; 2];
+    for seed in 0..128 {
+        let game = corpus.simulate(seed, None);
+        let mut s = Stage::default();
+        let start = 487;
+        visit(&mut s, start, opening(seed));
+        let mark = s.marks.iter().find(|m| matches!(m.cue, Cue::Eliminated));
+        let end = start + u64::from(game.end) * 4800;
+        let Some(delay) = game.elimination_delay else {
+            assert!(mark.is_none());
+            assert_eq!(s.end, end);
+            found[0] = true;
+            continue;
+        };
+        let at = end + u64::from(delay) * 4800;
+        assert_eq!(start + mark.unwrap().at, at);
+        assert_eq!(s.end, at + 6 * 48000);
+        while s.start + s.marks[s.cursor].at < at {
+            let frame = s.start + s.marks[s.cursor].at;
+            visit(&mut s, frame, Event::Wake);
+        }
+        let mix = visit(&mut s, at, Event::Wake);
+        assert_eq!(mix.batches.len(), 1);
+        let mut shots = 0;
+        let mut loops = 0;
+        for a in &mix.batches[0].actions {
+            let Action::Play {
+                mode,
+                offset_frames,
+                choices,
+                balance,
+                motion,
+                ..
+            } = a
+            else {
+                panic!()
+            };
+            if *mode == Mode::Shot {
+                assert!(choices[0].asset.starts_with("local-elimination-"));
+                shots += 1;
+            } else {
+                assert_eq!(*offset_frames, s.clock.position(at - start, 48000));
+                assert_eq!(motion.len(), 121);
+                assert_eq!(motion[30], balance.map(|v| v * 0.10));
+                assert_eq!(motion.last().unwrap(), balance);
+                loops += 1;
+            }
+        }
+        assert_eq!(shots, 2);
+        assert!(loops >= 2);
+        visit(&mut s, at + 2400, Event::Unavailable { lanes: vec![] });
+        let retry = visit(&mut s, at + 100800, Event::Wake);
+        assert!(
+            retry
+                .batches
+                .iter()
+                .flat_map(|b| &b.actions)
+                .all(|a| !matches!(
+                    a,
+                    Action::Play {
+                        mode: Mode::Shot,
+                        ..
+                    }
+                ))
+        );
+        let next = visit(&mut s, at + 110400, Event::Next);
+        assert!(s.eliminated_at.is_none());
+        assert!(
+            next.batches[0]
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::Cancel { lane } if lane == "bridge"))
+        );
+        found[1] = true;
+    }
+    assert_eq!(found, [true; 2]);
+}
+
+#[test]
 fn integer_sample_clock_is_idempotent_over_hours() {
     for rate in [24000, 48000] {
         for (section, bpm) in [

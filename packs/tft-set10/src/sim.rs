@@ -29,8 +29,19 @@ pub fn carousel(round: u8) -> bool {
 pub struct Plan {
     pub events: Vec<Event>,
     pub end: u32,
+    /// A result sound was identified this many tenths after lethal damage.
+    /// Unknown and winning finishes never imply a loss.
+    pub elimination_delay: Option<u32>,
     pub route: usize,
     pub free_rolls: u16,
+}
+
+impl Plan {
+    pub fn playback_end(&self) -> u32 {
+        // Let the accompaniment recover under the result cue before opening
+        // a new match. Keep this tail out of the simulated round durations.
+        self.end + self.elimination_delay.map_or(0, |delay| delay + 60)
+    }
 }
 
 fn index(rng: &mut Rng, len: usize) -> usize {
@@ -198,6 +209,7 @@ struct Funds {
 struct Player {
     first_out: Option<Knockout>,
     finish: (u8, u32),
+    elimination_delay: Option<u32>,
     funds: Funds,
     actions: Vec<(u32, Edit)>,
 }
@@ -219,7 +231,10 @@ fn parse_player(row: &str) -> Player {
             duration,
         }
     });
-    let (id, time) = words.next().unwrap().split_once(':').unwrap();
+    let (id, finish) = words.next().unwrap().split_once(':').unwrap();
+    let (time, delay) = finish.split_once('+').map_or((finish, None), |(t, d)| {
+        (t, Some(d.parse::<u32>().unwrap()))
+    });
     let [level, xp, gold] = triple(words.next().unwrap());
     let funds = Funds {
         level: level.try_into().unwrap(),
@@ -239,6 +254,7 @@ fn parse_player(row: &str) -> Player {
     Player {
         first_out,
         finish: (id.parse().unwrap(), time.parse().unwrap()),
+        elimination_delay: delay,
         funds,
         actions,
     }
@@ -487,6 +503,7 @@ impl Corpus {
         Plan {
             events: state.events,
             end: start,
+            elimination_delay: lobby.elimination_delay,
             route,
             free_rolls: state.budget.free_rolls,
         }
@@ -1103,6 +1120,7 @@ mod tests {
             }
             let (last, len) = strategy.lobby.finish;
             assert_eq!(p.end, turn(last).ds + len);
+            assert_eq!(p.elimination_delay, strategy.lobby.elimination_delay);
             let funds = strategy.player.funds;
             assert_eq!((turn(41).level, turn(41).gold), (funds.level, funds.gold));
             let mut rolls = [0; 2];

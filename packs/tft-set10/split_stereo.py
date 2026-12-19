@@ -6,6 +6,7 @@ import contextlib
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import wave
 
@@ -13,6 +14,58 @@ RATE = 24_000
 MAX_FRAMES = 24 * 1024 * 1024 // 2
 ROLES = ("HKPTMUJ", "HKPTABCDEF0", "HKPTABCDEFIS")
 FORMATS = {".wav", ".flac", ".ogg", ".m4a", ".mp3", ".aac"}
+
+
+# Source-frame offset between the opening and the early bank, measured in
+# the original PC recordings. Keep the same bank time as every other stem.
+OPENING_TRIM = 19_980
+OPENING_FRAMES = 55 * RATE
+# Never let a user-provided shot overrun the bank handoff.
+SHOTS = {
+    "bridge-in": 34_711,
+    "bridge-back": 48_000,
+    "bridge-tempo": 32_902,
+    "elimination": 6 * RATE,
+}
+# Approximate common gain envelopes at 24 kHz. Preserve the original tail
+# underneath the piano. The last two seconds are bit-identical to the piano.
+# The Rust scheduler resumes the unmodified loop at 54 s.
+ENVELOPE = (
+    (0, .55, 0.), (35 * RATE, .55, 0.), (46 * RATE, 1.30, 0.),
+    (49 * RATE + 10_320, 1.10, 0.), (50 * RATE, 1.10, .25),
+    (50 * RATE + 10_320, 1.10, 1.), (53 * RATE, 0., 1.),
+)
+
+
+def samples(raw):
+    words = array.array("h", raw)
+    if sys.byteorder == "big":
+        words.byteswap()
+    return words
+
+
+def mix_opening(work):
+    """Bake only the optional first passage, never alter the regular loop."""
+    for side in ("l", "r"):
+        piano = work / f"early-0-1-{side}.pcm"
+        if not piano.is_file() or piano.stat().st_size < 2 * OPENING_FRAMES:
+            raise ValueError("opening requires early-0-1 of at least 55 s")
+        opening = work / f"opening-{side}.pcm"
+        with opening.open("rb") as f:
+            f.seek(2 * OPENING_TRIM)
+            intro = samples(f.read(2 * OPENING_FRAMES))
+        with piano.open("rb") as f:
+            mix = samples(f.read(2 * OPENING_FRAMES))
+        for (start, a, b), (end, c, d) in zip(ENVELOPE, ENVELOPE[1:]):
+            for i in range(start, end):
+                t = (i - start) / (end - start)
+                value = round(intro[i] * (a + (c - a) * t) + mix[i] * (b + (d - b) * t))
+                if not -32768 <= value <= 32767:
+                    raise ValueError("Opening mix would clip. Lower the input levels together.")
+                mix[i] = value
+        if sys.byteorder == "big":
+            mix.byteswap()
+        opening.write_bytes(mix.tobytes())
 
 
 @contextlib.contextmanager
@@ -58,14 +111,20 @@ def split(folder, dest, ffmpeg="ffmpeg"):
             if not path.is_file() or path.suffix.lower() not in FORMATS:
                 continue
             m = re.fullmatch(r"(early|late)-([A-Z0])-([012])", path.stem)
-            if not m or m[2] not in ROLES[int(m[3])] or path.stem in names:
+            valid = (path.stem == "opening" or path.stem in SHOTS
+                     or (m and m[2] in ROLES[int(m[3])]))
+            if not valid or path.stem in names:
                 raise ValueError(f"Invalid or duplicate stem: {path.name}")
             names.add(path.stem)
             with frames(path, tmp, ffmpeg) as src:
                 n = src.getnframes()
                 if src.getnchannels() != 2 or not RATE <= n <= MAX_FRAMES:
                     raise ValueError(f"Expected stereo and 1 to {MAX_FRAMES / RATE:.2f} s: {path.name}")
-                if lengths.setdefault(m[1], n) != n:
+                if path.stem in SHOTS and n > SHOTS[path.stem]:
+                    raise ValueError(f"Expected at most {SHOTS[path.stem]} frames: {path.name}")
+                if path.stem == "opening" and n < OPENING_TRIM + OPENING_FRAMES:
+                    raise ValueError("Expected opening of at least 55.8325 s")
+                if m and lengths.setdefault(m[1], n) != n:
                     raise ValueError(f"Unequal loop lengths in {m[1]}: {path.name}")
                 with (work / f"{path.stem}-l.pcm").open("xb") as left, \
                      (work / f"{path.stem}-r.pcm").open("xb") as right:
@@ -79,6 +138,8 @@ def split(folder, dest, ffmpeg="ffmpeg"):
                         copied += len(data)
                     if copied != n * 4:
                         raise ValueError(f"Incomplete stereo file: {path.name}")
+        if "opening" in names:
+            mix_opening(work)
         if not names:
             raise ValueError("No stems found")
         if dest.exists():

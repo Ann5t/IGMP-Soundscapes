@@ -24,6 +24,7 @@ pub struct Stage {
     clock: Clock,
     level: f32,
     pickup: Option<Bridge>,
+    eliminated_at: Option<u64>,
     slots: [bool; 3],
     target: Parts,
     visible: Parts,
@@ -70,10 +71,27 @@ fn stop(lane: String, fade_frames: u32, curve: &[f32]) -> Action {
     }
 }
 
+// API 1 opens one mono PCM per voice. Try the matching ear first, then
+// duplicate the other ear, then fall back to mono or the built-in asset.
+fn choices(name: &str, side: usize, gain: f32, fallback: Choice, opening: bool) -> Vec<Choice> {
+    let ears = ["l", "r"];
+    let order = [ears[side], ears[1 - side]];
+    let local = |id: &str| order.map(|ch| Choice::new(format!("local-{id}-{ch}"), gain));
+    let mut files = Vec::with_capacity(if opening { 6 } else { 4 });
+    if opening {
+        files.extend(local("opening"));
+    }
+    files.extend(local(name));
+    files.push(Choice::new(format!("local-{name}"), gain));
+    files.push(fallback);
+    files
+}
+
 fn play(
     lane: String,
     choices: Vec<Choice>,
     mode: Mode,
+    side: usize,
     offset_frames: u64,
     fade_frames: u32,
 ) -> Action {
@@ -85,7 +103,7 @@ fn play(
         offset_frames,
         fade_frames,
         speed: 1.0,
-        balance: [1.; 2],
+        balance: if side == 0 { [1., 0.] } else { [0., 1.] },
         motion: vec![],
         bed: None,
     }
@@ -102,6 +120,18 @@ fn push(plan: &mut Plan, at: u64, cmd: Action) {
                 actions: vec![cmd],
             },
         ),
+    }
+}
+
+fn shot(plan: &mut Plan, at: u64, name: &str, fallback: &str) {
+    // Shots can share a lane. One cancel/stop covers both ears on Next.
+    for side in 0..2 {
+        let files = choices(name, side, 0.20, Choice::new(fallback, 0.32), false);
+        push(
+            plan,
+            at,
+            play("bridge".into(), files, Mode::Shot, side, 0, 0),
+        );
     }
 }
 
@@ -128,8 +158,16 @@ impl Stage {
         self.previous = Some(game.route);
         self.seed = self.seed.wrapping_add(1);
         self.start = input.frame;
-        self.end = self.start + u64::from(game.end) * u64::from(input.rate) / 10;
+        let frame = |ds| u64::from(ds) * u64::from(input.rate) / 10;
+        self.end = self.start + frame(game.playback_end());
         self.marks = score::compile(&game.events, game.end, input.rate);
+        self.eliminated_at = None;
+        if let Some(delay) = game.elimination_delay {
+            self.marks.push(Mark {
+                at: frame(game.end + delay),
+                cue: Cue::Eliminated,
+            });
+        }
         self.cursor = 0;
         self.clock = Clock::default();
         self.pickup = None;
@@ -163,31 +201,25 @@ impl Stage {
     fn stem(&self, role: usize, key: u8, at: u64, rate: u32, fade: u32) -> [Action; 2] {
         let name = format!("{}-{}-{role}", self.clock.section.bank(), key as char);
         let position = self.clock.position(at - self.start, rate);
-        let envelope = self
-            .pickup
-            .map(|bridge| bridge.pickup(at.saturating_sub(self.start + self.clock.start), rate));
-        // API 1 streams one mono PCM per loop. Pan the two halves of the
-        // same stem in one batch. One missing half collapses to the other
-        // in both ears. With neither, r4-r7 mono and demo loops still work.
+        let envelope = if let Some(end) = self.eliminated_at {
+            Some(score::elimination_gain(at.saturating_sub(end), rate))
+        } else {
+            self.pickup
+                .map(|bridge| bridge.pickup(at.saturating_sub(self.start + self.clock.start), rate))
+        };
+        let opening = key == b'0' && at - self.start < score::opening_end(rate);
         let [left, right] = lanes(role, self.slots[role]);
         [(left, 0), (right, 1)].map(|(lane, side)| {
-            let channels = ["l", "r"];
-            let primary = channels[side];
-            let alternate = channels[1 - side];
-            let choices = vec![
-                Choice::new(format!("local-{name}-{primary}"), 0.20 * self.level),
-                Choice::new(format!("local-{name}-{alternate}"), 0.20 * self.level),
-                Choice::new(format!("local-{name}"), 0.20 * self.level),
+            let files = choices(
+                &name,
+                side,
+                0.20 * self.level,
                 Choice::new(format!("demo-{name}"), 0.32 * self.level),
-            ];
-            let mut action = play(lane, choices, Mode::Loop, position, fade);
-            if let Action::Play {
-                balance, motion, ..
-            } = &mut action
-            {
+                opening,
+            );
+            let mut action = play(lane, files, Mode::Loop, side, position, fade);
+            if let Action::Play { motion, .. } = &mut action {
                 // Nonempty motion replaces the static balance in API 1.
-                // Keep the opposite ear silent throughout every pickup.
-                balance[1 - side] = 0.;
                 if let Some(samples) = &envelope {
                     *motion = samples
                         .iter()
@@ -243,6 +275,24 @@ impl Stage {
 
     fn apply(&mut self, mark: Mark, plan: &mut Plan, input: &Input, retry: bool) {
         match mark.cue {
+            Cue::Eliminated => {
+                let onset = self.start + mark.at;
+                self.eliminated_at = Some(onset);
+                if !retry {
+                    let at = onset.max(input.frame);
+                    self.ensemble(plan, at, input.rate, input.rate / 10);
+                    shot(plan, at, "elimination", "no-cue");
+                }
+            }
+            Cue::ResumePiano => {
+                // Same lanes, gain and source position. The prepared pair and
+                // piano are identical here. Do not loop the opening or restart
+                // the piano from zero. Retries already restore the current mix.
+                if !retry && self.target == INTRO && self.clock == Clock::default() {
+                    let at = (self.start + mark.at).max(input.frame);
+                    self.ensemble(plan, at, input.rate, input.rate / 50);
+                }
+            }
             Cue::Round(round, visit) => self.status = (round, visit),
             Cue::Level(level) => {
                 self.level = level;
@@ -275,17 +325,8 @@ impl Stage {
                 let at = (self.start + mark.at).max(input.frame);
                 let (fade, curve) = bridge.release(input.rate);
                 clear(plan, at, fade, curve, None);
-                push(
-                    plan,
-                    at,
-                    play(
-                        "bridge".into(),
-                        vec![Choice::new(bridge.asset(), 0.32)],
-                        Mode::Shot,
-                        0,
-                        0,
-                    ),
-                );
+                let demo = bridge.asset();
+                shot(plan, at, demo.trim_start_matches("demo-"), demo);
                 self.ensemble(
                     plan,
                     (self.start + clock.start).max(at),

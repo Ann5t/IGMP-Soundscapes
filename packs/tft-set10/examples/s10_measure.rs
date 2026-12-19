@@ -99,6 +99,7 @@ fn stats(count: u64) {
     let mut durations = Vec::new();
     let mut rolls = Vec::new();
     let (mut levels, mut funds, mut free, mut first_player_out) = (0u64, 0u64, 0u64, 0u64);
+    let mut confirmed_endings = 0;
     let mut knockouts = std::collections::BTreeMap::<u8, u64>::new();
     let mut active_count = 0;
     let mut changes = 0;
@@ -113,6 +114,7 @@ fn stats(count: u64) {
     let mut drafts = 0;
     for seed in 0..count {
         let plan = c.simulate(seed, None);
+        confirmed_endings += u64::from(plan.elimination_delay.is_some());
         free += u64::from(plan.free_rolls);
         let checkpoint = plan.events.iter().find(|e| e.round == 41).unwrap();
         levels += u64::from(checkpoint.level);
@@ -171,7 +173,7 @@ fn stats(count: u64) {
         [10, 50, 90].map(|p| x[p * (x.len() - 1) / 100])
     };
     println!(
-        "first_out_by_round={knockouts:?} own_first_out={first_player_out} mean_level_41={:.3} mean_gold_41={:.3} mean_free_rolls={:.4}",
+        "first_out_by_round={knockouts:?} own_first_out={first_player_out} confirmed_endings={confirmed_endings} mean_level_41={:.3} mean_gold_41={:.3} mean_free_rolls={:.4}",
         levels as f64 / count as f64,
         funds as f64 / count as f64,
         free as f64 / count as f64
@@ -199,14 +201,17 @@ fn stats(count: u64) {
 fn schedule(n: u64) {
     use igmp_protocol::{Event, Input, Settings, Soundscape};
     let mut counts = Vec::new();
+    let mut changes = Vec::new();
     let mut seconds = 0.;
     let mut burst = 0;
     let mut total = 0u64;
     let mut times = Vec::new();
     let rate = 48000;
     for seed in 0..n {
-        let end = u64::from(igmp_stage::sim::simulate(seed, None).end) * 100;
+        let end = u64::from(igmp_stage::sim::simulate(seed, None).playback_end()) * 100;
         let mut stage = igmp_stage::Stage::default();
+        let mut title = None;
+        let mut changed = 0u64;
         let mut t = 0;
         times.clear();
         let mut first = 0;
@@ -226,6 +231,14 @@ fn schedule(n: u64) {
                 rate,
                 event,
             });
+            // Track visible lineup changes, not the number of PCM files
+            // opened for both ears, gain ramps, retries or a bridge.
+            if let Some(display) = plan.display {
+                if title.as_ref().is_some_and(|old| old != &display.title.en) {
+                    changed += 1;
+                }
+                title = Some(display.title.en);
+            }
             let wait = plan.wake_ms.unwrap();
             assert!(wait > 0);
             t += wait;
@@ -239,7 +252,14 @@ fn schedule(n: u64) {
         total += times.len() as u64;
         seconds += end as f64 / 1000.;
         counts.push(times.len());
+        changes.push(changed);
     }
+    changes.sort_unstable();
+    let mixes = [10, 50, 90].map(|p| changes[p * (changes.len() - 1) / 100]);
+    println!(
+        "title_changes_p10_p50_p90={mixes:?} title_changes_per_minute={:.2}",
+        changes.iter().sum::<u64>() as f64 * 60. / seconds
+    );
     counts.sort_unstable();
     let distribution = [50, 90, 100].map(|p| counts[p * (counts.len() - 1) / 100]);
     println!(

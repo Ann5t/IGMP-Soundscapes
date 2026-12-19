@@ -177,8 +177,39 @@ impl Swap {
     }
 }
 
+// The optional opening pair has already reached the normal piano mix
+// by this point. Its final second is a copy of the underlying early loop.
+pub(crate) fn opening_end(rate: u32) -> u64 {
+    54 * u64::from(rate)
+}
+
+/// Approximate the median backing level around a confirmed player loss.
+/// Control points are 500 ms apart. The API interpolates motion at 50 ms.
+/// Both a new voice and a retry enter at the current point in the envelope.
+pub(crate) fn elimination_gain(elapsed: u64, rate: u32) -> Vec<[f32; 2]> {
+    const LEVELS: [f32; 13] = [
+        0.65, 0.35, 0.15, 0.10, 0.10, 0.10, 0.14, 0.20, 0.34, 0.52, 0.75, 0.94, 1.,
+    ];
+    let stride = u64::from(rate) / 20;
+    let last = (LEVELS.len() - 1) as u64 * 10;
+    (0..=last.saturating_sub(elapsed / stride))
+        .map(|j| {
+            let frame = elapsed + j * stride;
+            let step = 10 * stride;
+            let i = (frame / step) as usize;
+            if i >= LEVELS.len() - 1 {
+                return [1.; 2];
+            }
+            let t = (frame % step) as f32 / step as f32;
+            [LEVELS[i] + (LEVELS[i + 1] - LEVELS[i]) * t; 2]
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Cue {
+    ResumePiano,
+    Eliminated,
     Round(u8, bool),
     Level(f32),
     Change(Swap),
@@ -382,6 +413,13 @@ pub(crate) fn compile(events: &[Event], end: u32, rate: u32) -> Vec<Mark> {
         status = (e.round, e.visit);
     }
     phrase.finish(frame(end), &mut marks);
+    let at = opening_end(rate);
+    if at < frame(end) && events.first().is_some_and(|e| e.round == 11) {
+        marks.push(Mark {
+            at,
+            cue: Cue::ResumePiano,
+        });
+    }
     marks.sort_by_key(|m| m.at);
     dynamics(&mut marks, events, frame(end), rate);
     marks
