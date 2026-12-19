@@ -1,47 +1,70 @@
-# IGMP Soundscapes · 声景库
+<p align="center">
+  <img src="docs/igmp.png" width="400" alt="耳机里的落日湖畔，两侧是橙紫色的声波">
+</p>
 
-这里维护 [IGMP 播放器](https://github.com/Ann5t/IGMP) 在不同游戏中**何时播放、播放什么、怎样变化**的规则。播放器负责声音输出、界面、设备与后台运行。修改曲池、天气、声源行为、阵容或选曲算法，可以单独发布声景修订。
+<h1 align="center">IGMP · 声景库</h1>
 
-| 声景 | 如何决定声音 | 首次使用 |
-| --- | --- | --- |
-| [Minecraft Java 版](packs/minecraft-java/pack.json) | 时间、天气、群系、局部声源、版本段与曲间留白 | 先确认本包说明，再按需读取已有对象或请求清单列出的官方对象。离线缺资源时用合成试听。 |
-| [云顶之弈 S10 · 强音争霸](packs/tft-set10/pack.json) | 近似模拟对局，旋律、和声与鼓组共同换拍 | 直接播放原创合成分轨。支持自行准备且有权使用的分轨。 |
-| [测试声景](tests/probe/pack.json) | 在相同音频上切换两版选曲逻辑 | 仅测试目录包含，用于证明同一播放器可以发现新包、更新和回退。 |
+<p align="center">
+  <strong>同一个播放器，两种听法。</strong><br>
+  声景决定何时起曲，何时留白。
+</p>
 
-当前开发基线为 [API 1](https://github.com/Ann5t/IGMP/blob/main/docs/声景接口第一版.md)。各声景的修订号见对应的 `pack.json`。修订号标记包的内容，与播放器版本和游戏版本段独立。日常改动只需在对应的 `packs/` 子目录完成。公开声景目录、发行公钥、游戏音源的公开使用条件仍待确认。代码与素材分开审查，不在此存放第三方游戏录音、原始研究视频、帐号或密钥。
+<p align="center">
+  <a href="packs/minecraft-java/README.md">Minecraft</a> · <a href="packs/tft-set10/README.md">云顶 S10</a> · <a href="#贡献声景">贡献声景</a>
+</p>
+
+<p align="center">
+  <a href="https://ann5t.github.io/igmp-site/?scene=dawn"><img width="23%" src="docs/dawn.webp" alt="试听原创示例《清晨初光》"></a>
+  <a href="https://ann5t.github.io/igmp-site/?scene=rain"><img width="23%" src="docs/rain.webp" alt="试听原创示例《山间细雨》"></a>
+  <a href="https://ann5t.github.io/igmp-site/?scene=night"><img width="23%" src="docs/night.webp" alt="试听原创示例《松林月夜》"></a>
+  <a href="https://ann5t.github.io/igmp-site/?scene=remix"><img width="23%" src="docs/remix.webp" alt="试听原创示例《霓虹舞台》"></a>
+</p>
+
+<p align="center">
+  点图试听原创示例，非游戏原声。<br>
+  <a href="https://ann5t.github.io/igmp-site/#soundtracks">原声指南</a> · <a href="#在本机试听">本机试听</a>
+</p>
+
+## Minecraft Java 版
+
+雨停了，下一首曲子未必马上响起。昼夜、天气、群系、附近的生物和所选版本共同影响音乐与环境音。
+
+首次使用请阅读资源说明，确认有权使用后再继续。播放器优先读取已有音频，联网时按需请求清单中的官方资源。缺少原曲时可先听合成示例。
+
+[世界规则](packs/minecraft-java/README.md) · [声景清单](packs/minecraft-java/pack.json) · [细雨示例](https://ann5t.github.io/igmp-site/?scene=rain)
+
+## 云顶之弈 S10 · 强音争霸
+
+从序曲到选秀，阵容不同，旋律、和声与鼓点的组合也会不同。声景在本地模拟一局游戏，无需连接真实对局。
+
+默认使用原创合成分轨，可离线播放。想听游戏分轨，需自行准备有权使用的文件。
+
+[对局规则](packs/tft-set10/README.md) · [导入分轨](packs/tft-set10/README.md#试听和导入) · [舞台示例](https://ann5t.github.io/igmp-site/?scene=remix)
+
+## 贡献声景
+
+在 `packs/` 下创建自己的目录。界面、设备、后台播放和缓存由 [IGMP 播放器](https://github.com/Ann5t/IGMP) 负责。
+
+- **安排曲目和留白**　从[简单曲库示例](CONTRIBUTING.md#新增简单曲库)开始，用一份清单描述曲目和间隔。
+- **让声音跟随事件变化**　参考[最小可运行算法](tests/probe/src/lib.rs)，按[模拟算法指南](CONTRIBUTING.md#新增模拟算法)处理事件，返回播放安排。
+- **准备提交**　先做[本地验证](CONTRIBUTING.md#验证与交付)，再发起 PR，写清素材来源、使用条件和听感变化。请勿提交第三方游戏录音、原始录像、个人数据或密钥。
+
+当前使用 [API 1](https://github.com/Ann5t/IGMP/blob/main/docs/声景接口第一版.md)。[Minecraft](packs/minecraft-java/pack.json) 和 [S10](packs/tft-set10/pack.json) 各用 `pack.json` 中的 `revision` 标记修订，与播放器和游戏版本分别维护。[测试声景](tests/probe/pack.json) 仅用于检查发现、更新和回退。
 
 ## 在本机试听
 
-把匹配的 IGMP 播放器和本仓库放在同一个父目录下，分别命名为 `IGMP` 与 `IGMP-Soundscapes`。需要 Rust stable、Python 3.11+、系统编译工具及播放器的本机依赖。下列命令从本仓库运行。
-
-以下命令使用本机默认编译目标，试听数据单独保存在播放器的 `lab/first/`。若设置过 `CARGO_BUILD_TARGET` 或 Cargo 的 `build.target`，请在未指定这些选项的环境中运行，避免误用其他构建产物。
+用 [播放器构建指南](https://github.com/Ann5t/IGMP#在源码工作区运行) 准备同级的 `IGMP` 和 `IGMP-Soundscapes` 源码目录。需要 Rust stable、Python 3.11+ 和桌面构建依赖。使用本机默认编译目标，从声景库根目录运行。若要禁止播放器联网获取音频，在最后一行末尾加 `--offline`。
 
 ```sh
 rustup target add wasm32-unknown-unknown
 python -B tools/assemble.py --player ../IGMP --profile preview
 cd ../IGMP
-cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/preview --data lab/first --offline
+cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/preview --data lab/first
 ```
 
-默认也会识别相邻的 `immersive-minecraft-music-player`。构建工具从播放器复制协议源码到忽略目录 `sdk/`。可单独运行 `python -B tools/sdk.py --player ../IGMP` 后执行 `cargo test --workspace --locked`。匹配的是具备 `crates/protocol` 和 `crates/player` 的开发分支。
+看到「本机声景库」后，点声景旁的「播放」。选择 Minecraft 并确认资源说明后，才会按需联网获取音频。离线且没有缓存时，Minecraft 可能只响一小段，S10 可以持续播放合成分轨。公开在线声景库尚未开放。
 
-初次运行只打开声景库。选择一个声景，若有说明则确认，然后开始播放。只想测试一个算法时，可以使用 [贡献指南](CONTRIBUTING.md) 中的隔离验证流程。
-
-**请勿分享整个 `out/`。** 本地验证公钥位于 `out/preview/public.hex`，配套索引与可公开检查的文件位于 `out/preview/library/`。`development.pk8` 仅用于本地测试，不得提交或分发。打包工具会运行本地的 Python 和 Rust 构建代码，只在已审查的工作区中运行。客户端不会运行打包脚本。
-
-## 可选的旧开发版导入工具
-
-首次使用直接跳过这一节。只有想复用 0.1.16 开发版数据时才需要这个脚本。播放器不会自动修改旧目录。先停止旧版，保留数据备份，并按上面的步骤生成本地试听目录。下面的例子将一份桌面备份读到全新目录，先在副本上试听。`--source` 指向旧版的数据目录，`--output` 必须在它之外。
-
-```sh
-python -B tools/import_legacy.py --player ../IGMP --source ../old-copy --output ../new-profile
-cd ../IGMP
-cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/preview --data ../new-profile --offline
-```
-
-Android 的导出副本需在导入命令中加 `--android-export`。保留 `shared_prefs/Main.xml`、`shared_prefs/scenes.xml`、`no_backup/` 下的 `world-v1.json`、`music/`、`assets/objects/`、`diagnostics/` 以及 `external/s10/` 下的本地分轨。没有的音频目录可以省略。工具只读已有导出，不能从 APK 恢复用户数据，也不会替换手机上的安装。
-
-工具转换旧设置、保留世界进度、复制可识别的本地文件并回读校验。桌面实验曾分别把音频存到 `assets/objects/` 和 `listen-26.4/assets/objects/`。导入时按内容标识校验、去重，坏文件不妨碍从另一个位置恢复。再次指向已完成的目录会保留后续更改。单独的使用说明仍需首次选择时确认。请勿把导出的音乐、存档或诊断记录提交到仓库。
+**请勿分享整个 `out/`。** 构建工具会运行本地 Python 和 Rust 代码，请先审查。[构建目录和旧版导入](docs/本机开发.md)说明哪些文件只供个人测试。
 
 ## 权利与关联
 
