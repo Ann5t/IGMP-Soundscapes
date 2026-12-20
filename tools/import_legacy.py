@@ -102,10 +102,11 @@ def preferences(root, android):
 
     level = number("music-percent", 100, "musicPercent")
     settings = rule_settings(number("rules", 108), number("nature", 1) != 0)
+    zh = None if android and "zh" not in fields else number("zh", 1) != 0
     # Old notice-v1 / noticeV1 must never authorize an independent notice.
     return {"active": STAGE if number("game", 0) == 1 else WORLD, "installed": {},
             "volume": level if level in (25, 50, 75, 100) else 100, "effects": 100,
-            "zh": number("zh", 1) != 0, "keep_open": number("background", 1) != 0,
+            "zh": zh, "keep_open": number("background", 1) != 0,
             "auto_open": number("autostart", 0, "autoPlay") == 1,
             "pending": {WORLD: {"settings": settings, "state": world_save(base), "save_version": 1},
                         STAGE: {"settings": {}, "state": None, "save_version": 0}}}
@@ -116,40 +117,69 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def copy_files(source, target, pattern, *, object_cache=False):
-    if not ordinary(source):
-        return 0
+def object_id(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, lambda: hashlib.sha1(usedforsecurity=False)).hexdigest()
+
+
+def matching_files(source, pattern):
+    if ordinary(source) and source.is_dir():
+        for file in sorted(source.iterdir()):
+            if re.fullmatch(pattern, file.name) and ordinary(file) and file.is_file():
+                yield file
+
+
+def copy_checked(file, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(file, dest)
+    if digest(file) != digest(dest):
+        raise ValueError("Import readback mismatch")
+
+
+def copy_music(source, library):
+    # The player can use personal imports in any scene. Restore known recordings
+    # to the object cache so only their original pools can choose them.
+    pools = ROOT / "packs" / WORLD / "rules/pools.tsv"
+    by_size = {}
+    for row in pools.read_text(encoding="ascii").splitlines():
+        _, _, track, size, *_ = row.split()
+        by_size.setdefault(int(size), set()).add(track)
     count = 0
-    for file in sorted(source.iterdir()):
-        if not re.fullmatch(pattern, file.name) or not ordinary(file) or not file.is_file():
-            continue
-        dest = target / file.name
-        if object_cache:
-            if ordinary(dest) or not 0 < file.stat().st_size <= 64 * 1024 * 1024:
+    for file in matching_files(source, r"(?i).+\.(ogg|wav|mp3|flac)"):
+        dest = library / "imports" / WORLD / file.name
+        candidates = by_size.get(file.stat().st_size)
+        if candidates and (track := object_id(file)) in candidates:
+            dest = library / "objects" / track[:2] / track
+            if ordinary(dest):
                 continue
-            # The legacy filename is a content ID. A bad copy must not
-            # prevent recovery from the other cache used by the old player.
-            with file.open("rb") as stream:
-                actual = hashlib.file_digest(stream, lambda: hashlib.sha1(usedforsecurity=False))
-            if actual.hexdigest() != file.name:
-                continue
-        target.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(file, dest)
-        if digest(file) != digest(dest):
-            raise ValueError("Import readback mismatch")
+        copy_checked(file, dest)
         count += 1
     return count
 
 
-def copy_data(root, android, data, key):
+def legacy_stems(root, android):
+    base = root / "external" if android else root
+    ordinary(base)
+    stems = list(matching_files(base / "s10", r"(early|late)-[A-Z]-[012]\.pcm"))
+    for file in stems:
+        if file.stat().st_size > 24 * 1024 * 1024:
+            raise ValueError(
+                f"{file.name} exceeds the 24 MiB PCM limit. Convert the 24 kHz mono signed "
+                f"16-bit little-endian audio to {file.stem}.wav (up to 256 MiB). Retry with "
+                f"an export copy excluding this PCM, then put the WAV in imports/{STAGE}/.")
+    return stems
+
+
+def copy_data(root, android, data, key, stems):
     base = root / "no_backup" if android else root
     library = data / "libraries" / key
-    stems = root / "external" if android else base
-    ordinary(stems)
-    files = copy_files(base / "music", library / "imports" / WORLD, r"(?i).+\.(ogg|wav|mp3|flac)")
-    files += copy_files(stems / "s10", library / "imports" / STAGE, r"(early|late)-[A-Z]-[012]\.pcm")
-    files += copy_files(base / "diagnostics", data / "diagnostics",
-                        r"(installation\.id|[0-9-]+\.jsonl)")
+    files = copy_music(base / "music", library)
+    for file in stems:
+        copy_checked(file, library / "imports" / STAGE / file.name)
+        files += 1
+    for file in matching_files(base / "diagnostics", r"installation\.id|[0-9-]+\.jsonl"):
+        copy_checked(file, data / "diagnostics" / file.name)
+        files += 1
     # Only these two locations belonged to the desktop app. Leave unrelated
     # launchers, installers, downloads and debug credentials alone.
     caches = (base,) if android else (base, base / "listen-26.4")
@@ -160,9 +190,15 @@ def copy_data(root, android, data, key):
         if not ordinary(objects):
             continue
         for folder in objects.iterdir():
-            if re.fullmatch("[a-f0-9]{2}", folder.name) and ordinary(folder) and folder.is_dir():
-                files += copy_files(folder, library / "objects" / folder.name,
-                                    folder.name + "[0-9a-f]{38}", object_cache=True)
+            if not re.fullmatch("[a-f0-9]{2}", folder.name):
+                continue
+            for file in matching_files(folder, folder.name + "[0-9a-f]{38}"):
+                dest = library / "objects" / folder.name / file.name
+                if ordinary(dest) or not 0 < file.stat().st_size <= 64 * 1024 * 1024:
+                    continue
+                if object_id(file) == file.name:
+                    copy_checked(file, dest)
+                    files += 1
     return files
 
 
@@ -191,6 +227,7 @@ def migrate(source, output, android, catalog, seed):
             return "Already imported. Kept the existing result and all later changes."
         raise FileExistsError("Select a new destination. This path will not be overwritten.")
     payload = preferences(source, android)
+    stems = legacy_stems(source, android)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".igmp-import-") as tmp:
         data = Path(tmp) / "data"
@@ -199,7 +236,7 @@ def migrate(source, output, android, catalog, seed):
         key = seed(path, catalog, data)
         if not re.fullmatch("[a-f0-9]{64}", key):
             raise ValueError("Unexpected library identifier")
-        count = copy_data(source, android, data, key)
+        count = copy_data(source, android, data, key, stems)
         (data / MARKER).write_text(json.dumps({"library": key, "copied": count}), encoding="utf8")
         if output.exists():
             raise FileExistsError("Destination appeared during import")
@@ -215,12 +252,12 @@ def main():
     parser.add_argument("--catalog", type=Path, default=ROOT / "out/preview")
     parser.add_argument("--player")
     args = parser.parse_args()
-    player = prepare(args.player)
-    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "igmp-player",
-                    "--example", "seed"], cwd=player, check=True)
-    executable = cargo_target_dir(player) / "release/examples" / ("seed.exe" if os.name == "nt" else "seed")
 
     def seed(path, catalog, data):
+        player = prepare(args.player)
+        subprocess.run(["cargo", "build", "--release", "--locked", "-p", "igmp-player",
+                        "--example", "seed"], cwd=player, check=True)
+        executable = cargo_target_dir(player) / "release/examples" / ("seed.exe" if os.name == "nt" else "seed")
         return subprocess.check_output([executable, path, catalog.resolve(), data],
                                        text=True, encoding="utf8").strip()
 

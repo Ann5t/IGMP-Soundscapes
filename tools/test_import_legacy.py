@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import unittest
 
 from import_legacy import MARKER, STAGE, WORLD, migrate, ordinary, preferences, rule_settings
@@ -63,6 +63,7 @@ class Migration(unittest.TestCase):
             self.assertEqual(payload["active"], STAGE)
             self.assertEqual(payload["volume"], 75)
             self.assertEqual(payload["installed"], {})
+            self.assertIs(payload["zh"], True)
             self.assertTrue(payload["auto_open"])
             self.assertNotIn("consent", json.dumps(payload))
             self.assertEqual(json.loads(payload["pending"][WORLD]["state"]), world)
@@ -78,6 +79,64 @@ class Migration(unittest.TestCase):
         self.assertFalse(any(p.suffix in [".key", ".jks"] for p in self.output.rglob("*")))
         self.assertIn("Already imported", migrate(root, self.output, False, None, None))
         self.assertEqual(original, {p: p.read_bytes() for p in root.rglob("*") if p.is_file()})
+
+    def test_only_exact_minecraft_tracks_return_to_the_object_cache(self):
+        music = self.root / "music"
+        music.mkdir()
+        for name, content in {"renamed.OGG": b"track", "duplicate.ogg": b"track",
+                              "personal.wav": b"other", "wrong-size.mp3": b"wrong"}.items():
+            (music / name).write_bytes(content)
+        track = hashlib.sha1(b"track", usedforsecurity=False).hexdigest()
+        wrong = hashlib.sha1(b"wrong", usedforsecurity=False).hexdigest()
+        repo = self.root.parent / "repo"
+        table = repo / "packs" / WORLD / "rules/pools.tsv"
+        table.parent.mkdir(parents=True)
+        table.write_text(f"0 1 {track} 5 1 1\n0 2 {wrong} 6 1 1\n", encoding="ascii")
+        key = "a" * 64
+
+        def stage(_source, _catalog, data):
+            data.mkdir()
+            return key
+
+        with patch("import_legacy.ROOT", repo):
+            migrate(self.root, self.output, False, None, stage)
+        lib = self.output / "libraries" / key
+        personal = lib / "imports" / WORLD
+        self.assertEqual({p.name: p.read_bytes() for p in personal.iterdir()},
+                         {"personal.wav": b"other", "wrong-size.mp3": b"wrong"})
+        self.assertEqual((lib / "objects" / track[:2] / track).read_bytes(), b"track")
+        self.assertEqual(json.loads((self.output / MARKER).read_bytes())["copied"], 3)
+
+    def test_pcm_limit_applies_per_stem_before_creating_a_profile(self):
+        (self.root / "no_backup").mkdir()
+        stems = self.root / "external/s10"
+        stems.mkdir(parents=True)
+        limit = 24 * 1024 * 1024
+        output = self.output / "profile"
+        key = "b" * 64
+
+        def stage(_source, _catalog, data):
+            data.mkdir()
+            return key
+
+        with (stems / "early-D-1.pcm").open("wb") as stream:
+            stream.truncate(limit)
+        seed = Mock(side_effect=stage)
+        for size in (limit + 1, limit + 2):
+            with (stems / "late-D-2.pcm").open("wb") as stream:
+                stream.truncate(size)
+            with self.assertRaisesRegex(ValueError, r"late-D-2\.pcm.*24 MiB.*late-D-2\.wav"):
+                migrate(self.root, output, True, None, seed)
+            seed.assert_not_called()
+            self.assertFalse(output.parent.exists())
+            self.assertEqual((stems / "late-D-2.pcm").stat().st_size, size)
+        with (stems / "late-D-2.pcm").open("wb") as stream:
+            stream.truncate(48000)
+
+        migrate(self.root, output, True, None, stage)
+        imports = output / "libraries" / key / "imports" / STAGE
+        self.assertEqual((imports / "early-D-1.pcm").stat().st_size, limit)
+        self.assertEqual((imports / "late-D-2.pcm").stat().st_size, 48000)
 
     def test_desktop_recovers_the_old_listening_cache_without_duplicates(self):
         key = "a" * 64
@@ -141,7 +200,18 @@ class Migration(unittest.TestCase):
         self.assertEqual(data["pending"][WORLD]["settings"], rule_settings(179, False))
         self.assertEqual(data["active"], STAGE)
         self.assertEqual(data["volume"], 50)
+        self.assertIsNone(data["zh"])
         self.assertNotIn("consent", json.dumps(data))
+
+    def test_explicit_language_preferences_survive_import(self):
+        (self.root / "no_backup").mkdir()
+        pref = self.root / "shared_prefs/Main.xml"
+        pref.parent.mkdir()
+        for value in (True, False):
+            pref.write_text(f'<map><boolean name="zh" value="{str(value).lower()}"/></map>')
+            (self.root / "zh").write_text(str(int(value)))
+            self.assertIs(preferences(self.root, True)["zh"], value)
+            self.assertIs(preferences(self.root, False)["zh"], value)
 
     def test_failure_does_not_publish_or_replace_an_existing_directory(self):
         (self.root / "rules").write_text("108")
