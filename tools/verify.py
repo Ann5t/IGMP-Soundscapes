@@ -2,9 +2,11 @@
 import argparse
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+import wave
 
 from assemble import assemble
 from sdk import ROOT, cargo_target_dir, prepare
@@ -24,6 +26,7 @@ def main():
         parser.error("--seconds must be positive")
     player = prepare(args.player)
     run(ROOT, sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py")
+    run(ROOT, sys.executable, "-B", "packs/tft-set10/test_split_stereo.py")
     run(ROOT, "cargo", "test", "--locked", "--workspace")
     run(ROOT, "cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
     # The two probe revisions are deliberately fixed. A new compiler or SDK
@@ -51,7 +54,17 @@ def exercise(player, fixtures, seconds, objects):
             modules / f"igmp_{name}.wasm",
             fixtures / "trace" / (name + ".jsonl"))
     origins = (player / "crates/client/origins.txt").read_text(encoding="utf8").splitlines()
-    run(player, examples / ("audition" + suffix), fixtures, str(seconds), *origins,
+    audition = examples / ("audition" + suffix)
+    # A separate, disposable profile must start both lanes from this WAV.
+    # Opposite polarities and unequal levels expose swapped or folded channels.
+    piano = fixtures / "early-0-1.wav"
+    with wave.open(str(piano), "wb") as wav:
+        wav.setparams((2, 2, 44100, 0, "NONE", ""))
+        wav.writeframes(struct.pack("<hh", -4096, 8192) * 44100)
+    run(player, audition, fixtures, "--import", "tft-set10", piano, "1", *origins)
+    piano.unlink()
+    # Keep the full-duration run on the bundled fallback with no imports.
+    run(player, audition, fixtures, str(seconds), *origins,
         *[path.resolve() for path in objects])
 
 
