@@ -11,6 +11,13 @@ use igmp_protocol::{
 use rules::{INTRO, Parts};
 use score::{Clock, Cue, Mark, Swap};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Carousel {
+    Waiting,
+    NextUp,
+    Picking,
+}
+
 #[derive(Default)]
 pub struct Stage {
     corpus: Option<sim::Corpus>,
@@ -23,6 +30,8 @@ pub struct Stage {
     retry: bool,
     clock: Clock,
     level: f32,
+    low_pass: bool,
+    carousel: Option<Carousel>,
     pickup: Option<Bridge>,
     eliminated_at: Option<u64>,
     slots: [bool; 3],
@@ -175,6 +184,7 @@ impl Stage {
         self.clock = Clock::default();
         self.pickup = None;
         self.level = 1.;
+        self.carousel = None;
         self.slots = [false; 3];
         self.target = INTRO;
         self.visible = INTRO;
@@ -184,10 +194,19 @@ impl Stage {
     fn display(&self) -> Display {
         let (round, visit) = self.status;
         let phase = format!("S10 {}-{}", round / 10, round % 10);
-        let detail = if visit {
+        let detail = if sim::carousel(round) {
+            let (en, zh) = match self.carousel {
+                Some(Carousel::Waiting) => ("Waiting", "等待"),
+                Some(Carousel::NextUp) => ("Up next", "即将轮到你"),
+                Some(Carousel::Picking) => ("Pick", "轮到你"),
+                None => ("Returning", "回场"),
+            };
+            Text::new(
+                format!("{phase} · Carousel · {en}"),
+                format!("{phase} · 选秀 · {zh}"),
+            )
+        } else if visit {
             Text::new(format!("{phase} · Scout"), format!("{phase} · 观战"))
-        } else if sim::carousel(round) {
-            Text::new(format!("{phase} · Carousel"), format!("{phase} · 选秀"))
         } else {
             Text::new(&phase, &phase)
         };
@@ -213,13 +232,21 @@ impl Stage {
         let opening = key == b'0' && at - self.start < score::opening_end(rate);
         let [left, right] = lanes(role, self.slots[role]);
         [(left, 0), (right, 1)].map(|(lane, side)| {
-            let files = choices(
+            let mut files = choices(
                 &name,
                 side,
                 0.20 * self.level,
                 Choice::new(format!("demo-{name}"), 0.32 * self.level),
                 opening,
             );
+            if self.low_pass && matches!(self.carousel, Some(Carousel::Waiting | Carousel::NextUp))
+            {
+                // The source LPF control is unitless. This cutoff is fitted
+                // to the spectrum before and after release, not a Wwise Hz value.
+                for file in &mut files {
+                    file.low_pass_hz = Some(3000);
+                }
+            }
             let mut action = play(lane, files, Mode::Loop, side, position, fade);
             if let Action::Play { motion, .. } = &mut action {
                 // Nonempty motion replaces the static balance in API 1.
@@ -297,6 +324,23 @@ impl Stage {
                 }
             }
             Cue::Round(round, visit) => self.status = (round, visit),
+            Cue::NextUp => {
+                self.carousel = Some(Carousel::NextUp);
+                if !retry {
+                    let at = (self.start + mark.at).max(input.frame);
+                    shot(plan, at, "bridge-tempo", "demo-bridge-tempo");
+                }
+            }
+            Cue::Pick => {
+                self.carousel = Some(Carousel::Picking);
+                self.level = 1.;
+                if !retry {
+                    // Keep the same marker, band and sample position. Only
+                    // the waiting filter and the -2 dB attenuation go away.
+                    let at = (self.start + mark.at).max(input.frame);
+                    self.ensemble(plan, at, input.rate, input.rate / 2);
+                }
+            }
             Cue::Level(level) => {
                 self.level = level;
                 if !retry {
@@ -317,7 +361,10 @@ impl Stage {
             } => {
                 self.clock = clock;
                 self.pickup = Some(bridge);
-                if bridge != Bridge::Tempo {
+                self.carousel = (bridge == Bridge::Enter).then_some(Carousel::Waiting);
+                if bridge == Bridge::Enter {
+                    self.level = 0.794_328_2; // Phase_Draft_Wait: -2 dB
+                } else if bridge == Bridge::Return {
                     self.level = 1.;
                 }
                 self.slots = [false; 3];
@@ -353,7 +400,12 @@ impl Soundscape for Stage {
                 out.wake_ms = Some(2050);
                 return out;
             }
-            Event::Open { seed, .. } => self.seed = seed,
+            Event::Open {
+                seed, ref settings, ..
+            } => {
+                self.seed = seed;
+                self.low_pass = settings.get("@low-pass-1").is_some_and(|s| s == "1");
+            }
             _ => {}
         }
         let mut retry = std::mem::take(&mut self.retry);
@@ -361,7 +413,7 @@ impl Soundscape for Stage {
         let begin = initial
             || input.frame >= self.end
             || matches!(input.event, Event::Next | Event::Open { .. });
-        let before = (self.status, self.visible);
+        let before = (self.status, self.visible, self.carousel);
         if begin {
             // Several Next presses can arrive while the device is paused.
             // Their opening samples are identical. Advance the match seed,
@@ -406,7 +458,7 @@ impl Soundscape for Stage {
             clear(&mut out, at, input.rate / 8, &[], Some(input.frame));
             self.ensemble(&mut out, at, input.rate, input.rate / 8);
         }
-        if begin || retry || before != (self.status, self.visible) {
+        if begin || retry || before != (self.status, self.visible, self.carousel) {
             out.display = Some(self.display());
         }
         let due = self

@@ -5,6 +5,7 @@ use fastrand::Rng;
 
 const ROUTES: &str = include_str!("../rules/routes.txt");
 const PLAYERS: &str = include_str!("../rules/players.txt");
+const TIMING: &str = include_str!("../rules/timing.txt");
 const PANELS: &str = include_str!("../rules/panels.txt");
 #[cfg(test)]
 const SHOPS: &str = include_str!("../rules/shops.txt");
@@ -17,6 +18,8 @@ pub struct Event {
     pub late: bool,
     pub board: Board,
     pub visit: bool,
+    /// One-based release wave on the shared carousel, otherwise zero.
+    pub wave: u8,
     pub gold: u16,
     pub level: u8,
     pub rolls: u16,
@@ -207,6 +210,10 @@ struct Funds {
 }
 
 struct Player {
+    waves: &'static [u8],
+    // Consecutive complete rounds from 4-1. The last, possibly truncated
+    // fight is always taken from finish, never used to fill another lobby.
+    late_lengths: Vec<u32>,
     first_out: Option<Knockout>,
     finish: (u8, u32),
     elimination_delay: Option<u32>,
@@ -214,7 +221,27 @@ struct Player {
     actions: Vec<(u32, Edit)>,
 }
 
-fn parse_player(row: &str) -> Player {
+impl Player {
+    fn wave(&self, round: u8) -> u8 {
+        self.waves[usize::from(round / 10 - 2)] - b'0'
+    }
+
+    fn late_length(&self, round: u8) -> u32 {
+        self.late_lengths[usize::from((round / 10 - 4) * 7 + round % 10 - 1)]
+    }
+}
+
+fn parse_player(row: &str, timing: &'static str, route: Option<&[Round]>) -> Player {
+    let mut times = timing.split_ascii_whitespace();
+    let waves = times.next().unwrap().as_bytes();
+    let late_lengths = match route {
+        Some(full) => full[..full.len() - 1]
+            .iter()
+            .filter(|r| r.id >= 41)
+            .map(|r| r.len)
+            .collect(),
+        None => times.map(|s| s.parse().unwrap()).collect(),
+    };
     let mut words = row.split_ascii_whitespace();
     let triple = |s: &str| {
         let mut it = s.split(':').map(|v| v.parse::<u32>().unwrap());
@@ -252,6 +279,8 @@ fn parse_player(row: &str) -> Player {
         })
         .collect();
     Player {
+        waves,
+        late_lengths,
         first_out,
         finish: (id.parse().unwrap(), time.parse().unwrap()),
         elimination_delay: delay,
@@ -290,7 +319,12 @@ impl Default for Corpus {
     fn default() -> Self {
         let routes: Vec<_> = ROUTES.lines().map(parse_route).collect();
         let shops: Vec<_> = PANELS.split('>').skip(1).map(parse_shop).collect();
-        let players: Vec<_> = PLAYERS.lines().map(parse_player).collect();
+        let players: Vec<_> = PLAYERS
+            .lines()
+            .zip(TIMING.lines())
+            .enumerate()
+            .map(|(i, (row, times))| parse_player(row, times, routes.get(i).map(Vec::as_slice)))
+            .collect();
         let pos = |id| routes[0].iter().position(|r| r.id == id).unwrap();
         let pivot = pos(41);
         let mut scenarios: Vec<_> = (0..routes.len())
@@ -459,12 +493,16 @@ impl Corpus {
         for (j, template) in longest.iter().enumerate() {
             let round = path.get(j).unwrap_or(template);
             let out = lobby.first_out.filter(|x| x.round == round.id);
+            // Keep the seeded board draws stable even after switching to
+            // one continuous late-game timeline.
             let donor = &self.routes[index(&mut rng, self.routes.len())];
             // A truncated final fight cannot stand in for a complete round.
             // Keep the observed position of the first elimination relative
             // to combat, not a fraction of a resampled preparation phase.
             let len = if round.id == last {
                 last_len
+            } else if round.id >= 41 {
+                lobby.late_length(round.id)
             } else if let Some(x) = out {
                 x.duration
             } else if j + 1 < donor.len() {
@@ -476,7 +514,12 @@ impl Corpus {
                 let mut selection = Rng::with_seed(rng.u64(..));
                 let b = self.draft(&mut selection, j, state.home.board, previous_draft);
                 previous_draft = Some(Mix::default().update(b, round.id / 10)[1]);
-                b
+                let source = if round.id < 41 {
+                    &self.players[route]
+                } else {
+                    lobby
+                };
+                (b, source.wave(round.id))
             });
             edits.clear();
             if let Some(t) = state.boundary(start, round.id, draft) {
@@ -652,7 +695,7 @@ struct Game {
     normal: Parts,
     round: u8,
     visit: Option<Mix>,
-    draft: Option<Board>,
+    draft: Option<(Board, u8)>,
     late: bool,
     music: Rng,
     budget: Budget,
@@ -680,7 +723,7 @@ impl Game {
             events: Vec::with_capacity(64),
         }
     }
-    fn boundary(&mut self, ds: u32, round: u8, draft: Option<Board>) -> Option<u32> {
+    fn boundary(&mut self, ds: u32, round: u8, draft: Option<(Board, u8)>) -> Option<u32> {
         let mut restore = None;
         self.budget.round(round);
         self.round = round;
@@ -740,6 +783,9 @@ impl Game {
                 }
             }
             Edit::Watch(view) => {
+                if self.draft.is_some() {
+                    return;
+                }
                 self.visit = view.map(|b| {
                     let mut mix = Mix::default();
                     mix.update(b, self.round / 10);
@@ -757,7 +803,7 @@ impl Game {
         self.emit(ds);
     }
     fn emit(&mut self, ds: u32) {
-        let (board, parts) = if let Some(b) = self.draft {
+        let (board, parts) = if let Some((b, _)) = self.draft {
             (b, Mix::default().update(b, self.round / 10))
         } else if let Some(view) = self.visit {
             (view.board, view.parts)
@@ -771,6 +817,7 @@ impl Game {
             board,
             parts: board.audible(parts, self.late || self.draft.is_some()),
             visit: self.visit.is_some(),
+            wave: self.draft.map_or(0, |(_, wave)| wave),
             gold: self.budget.gold,
             level: self.budget.level,
             rolls: self.budget.rolls,
@@ -835,6 +882,81 @@ mod tests {
             assert!(p.funds.xp < Budget::XP[usize::from(p.funds.level - 1)]);
         }
         assert_eq!((paid, free), (81, 7));
+    }
+
+    #[test]
+    fn late_rounds_and_release_waves_stay_with_their_lobby() {
+        let c = Corpus::default();
+        assert_eq!(TIMING.lines().count(), c.players.len());
+        let mut fifth = [0; 4];
+        let mut observed = 0;
+        for (i, p) in c.players.iter().enumerate() {
+            let rounds = c.routes[c.longest].iter().take_while(|r| r.id < p.finish.0);
+            assert_eq!(
+                p.late_lengths.len(),
+                rounds.clone().filter(|r| r.id >= 41).count()
+            );
+            assert_eq!(
+                p.waves.len(),
+                rounds.clone().filter(|r| carousel(r.id)).count()
+            );
+            if let Some(out) = p.first_out.filter(|out| out.round >= 41) {
+                assert_eq!(p.late_length(out.round), out.duration);
+            }
+            let mut remaining = 4;
+            for round in rounds.filter(|r| carousel(r.id)) {
+                let wave = p.wave(round.id);
+                if round.id < 41
+                    && i >= c.routes.len()
+                    && !c.shops[i - c.routes.len()].has_opening()
+                {
+                    assert_eq!(wave, 0);
+                    continue;
+                }
+                observed += 1;
+                if round.id >= 41 {
+                    let len = p.late_length(round.id);
+                    let groups = (len + 30 - 110) / 60;
+                    assert!(len.abs_diff(110 + 60 * groups) <= 3);
+                    assert!((1..=remaining).contains(&groups));
+                    remaining = groups;
+                    if round.id == 54 {
+                        fifth[groups as usize - 1] += 1;
+                    }
+                }
+                assert!((1..=remaining).contains(&u32::from(wave)));
+            }
+        }
+        assert_eq!(observed, 41 + 66);
+        assert_eq!(fifth[3], 3);
+        let mut covered = std::collections::HashSet::new();
+        for seed in 0..1024 {
+            let strategy = c.strategy(&mut Rng::with_seed(seed), None);
+            let lobby = strategy.lobby;
+            let p = c.simulate(seed, None);
+            let mut starts = Vec::new();
+            for e in p.events {
+                if carousel(e.round) {
+                    let owner = if e.round < 41 {
+                        &c.players[p.route]
+                    } else {
+                        lobby
+                    };
+                    assert_eq!(e.wave, owner.wave(e.round));
+                    assert!(e.wave > 0 && !e.visit);
+                } else {
+                    assert_eq!(e.wave, 0);
+                }
+                if e.round >= 41 && starts.last().is_none_or(|&(id, _)| id != e.round) {
+                    starts.push((e.round, e.ds));
+                }
+            }
+            for pair in starts.windows(2) {
+                assert_eq!(pair[1].1 - pair[0].1, lobby.late_length(pair[0].0));
+            }
+            covered.insert(&lobby.late_lengths);
+        }
+        assert_eq!(covered.len(), c.players.len());
     }
 
     #[test]
@@ -1038,7 +1160,7 @@ mod tests {
         g.edit(30, Edit::Board(Board::parse("D4U1")));
         g.edit(40, Edit::Watch(None));
         assert_eq!(g.events.last().unwrap().parts, *b"UDD");
-        g.boundary(50, 34, Some(Board::parse("B3")));
+        g.boundary(50, 34, Some((Board::parse("B3"), 2)));
         g.boundary(80, 35, None);
         assert_eq!(g.events.last().unwrap().parts, *b"UDD");
         let before = g.events.len();

@@ -210,6 +210,8 @@ pub(crate) fn elimination_gain(elapsed: u64, rate: u32) -> Vec<[f32; 2]> {
 pub(crate) enum Cue {
     ResumePiano,
     Eliminated,
+    NextUp,
+    Pick,
     Round(u8, bool),
     Level(f32),
     Change(Swap),
@@ -357,6 +359,38 @@ fn dynamics(marks: &mut Vec<Mark>, events: &[Event], end: u64, rate: u32) {
     marks.sort_by_key(|m| m.at);
 }
 
+/// One release every six seconds, starting with the lowest health pair.
+/// The first pair skips NextUp. The other warnings share the tempo asset,
+/// but they are one-shots on the existing draft grid, never bank changes.
+fn carousel_marks(
+    marks: &mut Vec<Mark>,
+    event: &Event,
+    at: u64,
+    cut: u64,
+    clock: Clock,
+    rate: u32,
+) {
+    let r = u64::from(rate);
+    let wave = u64::from(event.wave);
+    debug_assert!((1..=4).contains(&wave));
+    marks.push(Mark {
+        at: cut,
+        cue: Cue::Round(event.round, false),
+    });
+    if wave > 1 {
+        // Event delay 2.6 s plus the observed label-to-trigger offset.
+        let request = at + (wave - 1) * 6 * r + 275 * r / 100;
+        marks.push(Mark {
+            at: clock.beat(request, rate),
+            cue: Cue::NextUp,
+        });
+    }
+    marks.push(Mark {
+        at: at + wave * 6 * r + r / 8,
+        cue: Cue::Pick,
+    });
+}
+
 pub(crate) fn compile(events: &[Event], end: u32, rate: u32) -> Vec<Mark> {
     let mut marks = Vec::with_capacity(events.len() * 2);
     let mut phrase = Phrase::new(Clock::default(), INTRO);
@@ -368,6 +402,9 @@ pub(crate) fn compile(events: &[Event], end: u32, rate: u32) -> Vec<Mark> {
         let section = Section::of(e);
         if section != phrase.clock.section {
             let (cut, bridge, clock) = phrase.clock.handoff(at, section, rate);
+            if bridge == Bridge::Enter {
+                carousel_marks(&mut marks, e, at, cut, clock, rate);
+            }
             let carried = (bridge == Bridge::Return).then_some(phrase.base);
             phrase.finish(cut, &mut marks);
             // Coalesce board changes inside the bridge. The incoming

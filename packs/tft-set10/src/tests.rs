@@ -25,6 +25,7 @@ fn board(ds: u32, round: u8, parts: Parts, late: bool) -> sim::Event {
         late,
         board: rules::Board::default(),
         visit: false,
+        wave: u8::from(sim::carousel(round)),
         gold: 0,
         level: 1,
         rolls: 0,
@@ -736,6 +737,190 @@ fn carousel_carries_its_parts_into_the_first_downbeat_then_hands_off_on_beats() 
                 };
                 assert_eq!(s.sync - clock.start, frames);
             }
+        }
+    }
+}
+
+#[test]
+fn carousel_warnings_land_on_the_draft_beat_only_for_waiting_pairs() {
+    for rate in [24_000, 48_000] {
+        let r = u64::from(rate);
+        for wave in 1..=4 {
+            for start in 200..260 {
+                let mut draft = board(start, 44, *b"JAA", false);
+                draft.wave = wave;
+                let mut loss = draft;
+                loss.late = true;
+                loss.ds += 129;
+                let rows = [
+                    board(0, 43, INTRO, false),
+                    draft,
+                    loss,
+                    board(start + 350, 45, *b"KDD", true),
+                ];
+                let marks = score::compile(&rows, start + 600, rate);
+                let (enter, clock) = marks
+                    .iter()
+                    .find_map(|m| match m.cue {
+                        Cue::Cross {
+                            clock,
+                            bridge: Bridge::Enter,
+                            ..
+                        } => Some((m.at, clock)),
+                        _ => None,
+                    })
+                    .unwrap();
+                let cues = |cue: fn(Cue) -> bool| {
+                    marks
+                        .iter()
+                        .filter(move |m| cue(m.cue))
+                        .map(|m| m.at)
+                        .collect::<Vec<_>>()
+                };
+                let shots = cues(|c| matches!(c, Cue::NextUp));
+                let picks = cues(|c| matches!(c, Cue::Pick));
+                assert_eq!(
+                    picks,
+                    [u64::from(start) * r / 10 + u64::from(wave) * 6 * r + r / 8]
+                );
+                assert_eq!(shots.len(), usize::from(wave > 1));
+                if let Some(&at) = shots.first() {
+                    assert_eq!(clock.beat(at, rate), at);
+                    let base = enter
+                        + Bridge::Enter.samples() * r / 24000
+                        + (6 * u64::from(wave - 1) + 1) * r;
+                    assert!(at == base || at == base + r / 3);
+                    assert!((3 * r..=7 * r / 2).contains(&(picks[0] - at)));
+                }
+                assert!(
+                    cues(|c| matches!(
+                        c,
+                        Cue::Cross {
+                            bridge: Bridge::Tempo,
+                            ..
+                        }
+                    ))
+                    .is_empty()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn waiting_and_release_preserve_the_band_on_new_and_legacy_hosts() {
+    for rate in [24_000, 48_000] {
+        for filter in [false, true] {
+            let mut stage = Stage::default();
+            let mut open = opening(383);
+            if let Event::Open { settings, .. } = &mut open
+                && filter
+            {
+                settings.insert("@low-pass-1".into(), "1".into());
+            }
+            let start = 487;
+            stage.handle(input(start, rate, open));
+            let mut draft = board(100, 24, *b"JAA", false);
+            draft.wave = 3;
+            let rows = [
+                board(0, 23, INTRO, false),
+                draft,
+                board(450, 25, *b"KDD", false),
+            ];
+            stage.marks = score::compile(&rows, 700, rate);
+            let mut clock = Clock::default();
+            let mut phases = Vec::new();
+            while let Some(&mark) = stage.marks.get(stage.cursor) {
+                let frame = start + mark.at;
+                let plan = stage.handle(input(frame, rate, Event::Wake));
+                let label = plan.display.as_ref().map(|d| d.detail.zh.as_str());
+                let plays = plan
+                    .batches
+                    .iter()
+                    .flat_map(|b| {
+                        b.actions.iter().filter_map(|a| match a {
+                            Action::Play {
+                                choices,
+                                mode,
+                                offset_frames,
+                                ..
+                            } => Some((b.at_frame, choices, mode, *offset_frames)),
+                            _ => None,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                match mark.cue {
+                    Cue::Round(24, _) => {
+                        clock = stage.clock;
+                        phases.push("wait");
+                        assert_eq!(label, Some("S10 2-4 · 选秀 · 等待"));
+                        assert_eq!(plays.len(), 8);
+                        for (_, files, mode, _) in &plays {
+                            let looped = **mode == Mode::Loop;
+                            let hz = (looped && filter).then_some(3000);
+                            assert!(files.iter().all(|f| f.low_pass_hz == hz));
+                            if looped {
+                                assert!((files[0].gain - 0.158_865_65).abs() < 1e-6);
+                            }
+                        }
+                    }
+                    Cue::NextUp => {
+                        phases.push("warn");
+                        assert_eq!(label, Some("S10 2-4 · 选秀 · 即将轮到你"));
+                        assert_eq!(stage.clock, clock);
+                        assert_eq!(plays.len(), 2);
+                        assert!(
+                            plays
+                                .iter()
+                                .all(|(_, files, mode, offset)| **mode == Mode::Shot
+                                    && *offset == 0
+                                    && files[0].asset == "local-bridge-tempo-wav"
+                                    && files.iter().all(|f| f.low_pass_hz.is_none()))
+                        );
+                        stage.handle(input(frame, rate, Event::Unavailable { lanes: vec![] }));
+                        let restored =
+                            stage.handle(input(frame + 2 * u64::from(rate), rate, Event::Wake));
+                        let mut count = 0;
+                        for a in restored.batches.iter().flat_map(|b| &b.actions) {
+                            if let Action::Play { mode, choices, .. } = a {
+                                assert_eq!(*mode, Mode::Loop);
+                                assert_eq!(choices[0].low_pass_hz, filter.then_some(3000));
+                                count += 1;
+                            }
+                        }
+                        assert_eq!(count, 6);
+                    }
+                    Cue::Pick => {
+                        phases.push("pick");
+                        assert_eq!(label, Some("S10 2-4 · 选秀 · 轮到你"));
+                        assert_eq!(stage.target, *b"JAA");
+                        assert_eq!(stage.clock, clock);
+                        assert_eq!(plays.len(), 6);
+                        for (at, files, mode, offset) in plays {
+                            assert_eq!(*mode, Mode::Loop);
+                            assert_eq!(offset, clock.position(at - start, rate));
+                            assert_eq!(files[0].gain, 0.20);
+                            assert!(files.iter().all(|f| f.low_pass_hz.is_none()));
+                        }
+                    }
+                    Cue::Cross {
+                        bridge: Bridge::Return,
+                        ..
+                    } => {
+                        phases.push("return");
+                        assert_eq!(label, Some("S10 2-4 · 选秀 · 回场"));
+                        assert!(stage.carousel.is_none());
+                        assert!(
+                            plays.iter().all(|(_, files, _, _)| files
+                                .iter()
+                                .all(|f| f.low_pass_hz.is_none()))
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(phases, ["wait", "warn", "pick", "return"]);
+            assert_eq!(stage.display().detail.zh, "S10 2-5");
         }
     }
 }

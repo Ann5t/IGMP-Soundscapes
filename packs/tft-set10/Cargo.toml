@@ -8,5 +8,5 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-igmp-protocol.workspace = true
+igmp-protocol = { workspace = true, features = ["low-pass"] }
 fastrand.workspace = true
