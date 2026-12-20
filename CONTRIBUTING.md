@@ -1,10 +1,12 @@
 # 贡献声景
 
-日常更改限定在 `packs/<id>/`。Minecraft 维护 `packs/minecraft-java/`，S10 维护 `packs/tft-set10/`。各自使用独立工作树。共享工具和格式变更请单独提交。界面、媒体键、音频设备或新播放能力在 IGMP 仓库集中实现。
+想加入一个新的声景？用一份[简单曲库](#新增简单曲库)先把一首曲子放出来。想调整已有的声音？打开 [Minecraft](packs/minecraft-java/README.md) 或[强音争霸](packs/tft-set10/README.md) 的说明，对照一段具体的听感找到对应规则。
 
-## 两个声景并行改动
+从 `main` 创建分支，改动尽量留在自己的 `packs/<id>/` 下。共享工具和格式变更请单独提交。界面、媒体键、音频设备和通用播放能力由 [IGMP 播放器](https://github.com/Ann5t/IGMP/blob/main/CONTRIBUTING.md) 维护。
 
-从同一基线各建一份工作树，分别使用 `codex/minecraft` 和 `codex/tft-s10`。每份工作树独立生成 `sdk/`、`target/` 和 `out/`，不要把其中的密钥、缓存、试听索引或进度复制到另一份。用 `--player` 指向同一个已核验的 IGMP 源码目录。自定义 Cargo 构建位置时，给每份工作树分配独立目录。
+## 在本机运行
+
+按[源码运行指南](https://github.com/Ann5t/IGMP#在源码工作区运行)准备好同级目录和工具链。只改一个声景时，直接从声景库根目录执行以下命令。需要同时比较两个分支时，请使用独立工作树，各自生成 `sdk/`、`target/` 和 `out/`。用 `--player` 指向同一份播放器源码，保留各自的密钥、缓存、试听索引和进度。
 
 ```sh
 python -B tools/assemble.py --player ../IGMP --profile preview
@@ -31,6 +33,8 @@ cargo run --manifest-path ../IGMP/Cargo.toml --locked --release -p igmp -- --lib
   }
 }
 ```
+
+保存后重新执行[本机运行命令](#在本机运行)。在「本机声景库」播放「溪流」，应能听见「清晨」，一曲结束后留白 60 秒。
 
 这种包只用数据。可复现提交应带有自制样本的生成方法或经审查的资源准备方案，不能只在作者电脑上有依赖文件。可选背景的宽、窄构图命名见 [构建工具](tools/assemble.py)。设置 `notice` 时提供版本、双语文本和可选的 HTTPS 说明链接。只需要展示署名时，填入双语 `attribution`，在 `required` 中加入 `attribution-1` 并保留其余必需能力。署名会出现在「关于」，不会要求用户额外确认。
 
