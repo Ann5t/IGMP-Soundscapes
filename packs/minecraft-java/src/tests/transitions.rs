@@ -287,7 +287,11 @@ fn automatic_roaming_crosses_the_same_boundary_even_with_effects_off() {
                 Event::Open {
                     seed: 56,
                     state: Some(state.to_string()),
-                    settings: options(0, 0, 0, nature),
+                    settings: {
+                        let mut settings = options(0, 0, 0, nature);
+                        settings.insert("player".into(), "off".into());
+                        settings
+                    },
                 },
             );
             assert_eq!(initial.wake_ms, Some(50));

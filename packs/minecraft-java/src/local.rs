@@ -249,7 +249,17 @@ impl Neighbourhood {
         let camp = matches!(p.scene, 0 | 2 | 4 | 10) && rng.u8(..10) == 0;
         let lit = camp && rng.u8(..4) != 0;
         let waterlogged = camp && rng.u8(..10) == 0;
-        if lit && !waterlogged {
+        if p.camp {
+            add(
+                FIRE,
+                Point {
+                    x: 3.,
+                    y: -1.,
+                    z: 2.,
+                },
+                false,
+            );
+        } else if lit && !waterlogged {
             add(FIRE, Point::sample(&mut rng, true), false);
         }
         let lava = matches!(p.scene, 3 | 8 | 9)
@@ -352,6 +362,8 @@ mod tests {
             site,
             rain: false,
             storm: false,
+            camp: false,
+            sheltered: false,
             elapsed: 0,
             until: 100000,
         }

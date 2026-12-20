@@ -344,5 +344,6 @@ fn check_pool(plan: &Plan, group: u8, scene: u8) {
 }
 
 mod listening;
+mod player;
 mod skips;
 mod transitions;

@@ -21,6 +21,10 @@ pub fn grade(k: u8, n: u8) -> u8 {
 pub struct Board([u8; 26]);
 
 impl Board {
+    pub(crate) fn field(&mut self, band: u8, bonus: bool) {
+        self.0[usize::from(band - b'A')] += 1 + u8::from(bonus);
+    }
+
     pub fn parse(row: &str) -> Self {
         let mut counts = Self::default();
         let mut bytes = row.as_bytes().iter().copied().peekable();

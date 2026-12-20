@@ -18,6 +18,8 @@ pub struct Place {
     pub site: u64,
     pub rain: bool,
     pub storm: bool,
+    pub camp: bool,
+    pub sheltered: bool,
     pub elapsed: u64,
     pub until: u64,
 }
@@ -52,7 +54,7 @@ impl Planner {
             return (p, None);
         }
         let wet = matches!(p.scene, 0 | 2 | 4..=7);
-        let roof = fastrand::Rng::with_seed(p.site).u8(..4) == 0;
+        let roof = p.sheltered || fastrand::Rng::with_seed(p.site).u8(..4) == 0;
         let rain = if p.rain && wet {
             if roof { ABOVE } else { RAIN }
         } else {
@@ -108,6 +110,8 @@ mod tests {
                 site: 12,
                 rain: true,
                 storm: true,
+                camp: false,
+                sheltered: false,
                 elapsed: 0,
                 until: 60000,
             };

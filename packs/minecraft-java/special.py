@@ -32,6 +32,34 @@ LAYERS = [
 ]
 
 
+PLAYER_EVENTS = {
+    "GRASS": "block.grass.step", "SAND": "block.sand.step", "SNOW": "block.snow.step",
+    "MUD": "block.mud.step", "WOOD": "block.wood.step", "CHERRY": "block.cherry_wood.step",
+    "STONE": "block.stone.step", "LOG": "block.wood.break", "BLOSSOM": "block.cherry_wood.break",
+    "ROCK": "block.stone.break", "LEAVES": "block.grass.break",
+    "PICKUP": "entity.item.pickup", "TOOL": "entity.item.break", "EAT": "entity.generic.eat",
+    "BURP": "entity.player.burp", "OPEN": "block.wooden_door.open", "CLOSE": "block.wooden_door.close",
+}
+
+
+def player_events(objects, sounds, group):
+    # 1.21.2 remapped the recordings. The leaf sound changed again in 1.21.5.
+    epoch = 0 if group in (11, 8, 7) else 1 if group in (6, 10) else 2
+    result = []
+    for block in ("wood", "cherry_wood", "stone"):
+        for left, right in (("hit", "step"), ("place", "break")):
+            a, b = (sorted(entries(objects, sounds, f"block.{block}.{action}"))
+                    for action in (left, right))
+            if a != b:
+                raise ValueError(f"Separate {block} {left} from {right}")
+    for name, event in PLAYER_EVENTS.items():
+        for _, digest, size, weight, volume, pitch in entries(objects, sounds, event):
+            if weight != 1 or pitch != 1 or not 0 < volume <= 1:
+                raise ValueError(f"Check action variation for {event}")
+            result.append(f"{epoch} {name} {digest} {size} {volume:g}")
+    return epoch, sorted(result)
+
+
 def load(cache, key):
     if not re.fullmatch(r"[0-9a-f]{40}", key):
         raise ValueError("invalid metadata digest")
@@ -81,6 +109,7 @@ def tables(indexes, cache, client=None):
     names = credits(client)
     titles = {}
     versions, layers = {}, {}
+    actions = {}
     group = None
     for version, url in indexes.items():
         group = VERSIONS.get(version, group)
@@ -88,6 +117,9 @@ def tables(indexes, cache, client=None):
             raise ValueError("expected chronological Java releases, starting at 1.20")
         objects = load(cache, url.split("/")[-2])["objects"]
         sounds = load(cache, objects["minecraft/sounds.json"]["hash"])
+        bank, rows = player_events(objects, sounds, group)
+        if rows != actions.setdefault(bank, rows):
+            raise ValueError(f"Separate player effects for {version}")
         music = {}
         for event in sounds:
             if not event.startswith(("music.", "music_disc.")):
@@ -126,6 +158,7 @@ def tables(indexes, cache, client=None):
     if needed - titles.keys():
         raise ValueError(f"unresolved title aliases: {needed - titles.keys()}")
     return {
+        "actions.tsv": "".join(line + "\n" for epoch in sorted(actions) for line in actions[epoch]),
         "special.tsv": "".join(line + "\n" for line in files),
         "layers.tsv": "".join(line + "\n" for epoch in sorted(layers) for line in layers[epoch]),
         "titles.tsv": "".join(f"{key} {titles[key]}\n" for key in sorted(needed)),

@@ -1,5 +1,6 @@
 //! World simulation, track selection and all game-specific sound decisions.
 pub mod ambient;
+mod explorer;
 pub mod local;
 mod music;
 mod world;
@@ -16,6 +17,9 @@ pub struct Landscape {
     world: Option<World>,
     rules: Rules,
     planner: Planner,
+    steps: explorer::sounds::Footsteps,
+    following: bool,
+    activity: Option<(&'static str, &'static str)>,
     zone: zone::Zone,
     rain: u8,
     nature: bool,
@@ -329,6 +333,7 @@ impl Soundscape for Landscape {
         }
         let selection = self.selection(&input.event, now);
         let world = self.world.as_mut().expect("open first");
+        let was_following = self.following;
         let mut switch_score = false;
         if let Some((rules, nature)) = selection {
             // Ordinary moves keep the current track. Special scores require
@@ -352,6 +357,15 @@ impl Soundscape for Landscape {
             self.rules = rules;
             self.nature = nature;
             world.apply(now, rules);
+            self.following = rules.auto()
+                && rules.special().is_none()
+                && match &input.event {
+                    Event::Open { settings, .. } | Event::Change { settings } => {
+                        settings.get("player").is_none_or(|s| s != "off")
+                    }
+                    _ => false,
+                };
+            world.follow(self.following);
         }
         if self.before.menu_music && !self.rules.menu() && !switch_score {
             actions.push(Action::Stop {
@@ -376,8 +390,14 @@ impl Soundscape for Landscape {
             || !self.before.rules.same_edition(self.rules)
             || self.before.rules.special() != self.rules.special()
             || self.before.nature != self.nature
+            || was_following != self.following && self.nature
         {
             plan.prepare = self.rules.prepare(self.nature);
+            if self.following && self.nature {
+                // Prioritize the first song, then these small action clips.
+                plan.prepare
+                    .splice(..0, explorer::sounds::resources(self.rules.group()));
+            }
             let n = if self.nature && self.rules.scene() != 1 {
                 local::LAST
             } else {
@@ -399,8 +419,16 @@ impl Soundscape for Landscape {
             plan.state = Some(world.checkpoint());
             self.saved_at = now;
         }
-        if self.shown != Some(snapshot) {
+        let activity = world.player().map(|p| p.label());
+        if self.shown != Some(snapshot) || self.activity != activity {
             let mut screen = display(snapshot.0, snapshot.1);
+            self.activity = activity;
+            if let Some((en, zh)) = activity
+                && place.scene == target.scene
+            {
+                screen.detail.en.push_str(&format!(" · {en}"));
+                screen.detail.zh.push_str(&format!(" · {zh}"));
+            }
             if let Some(kind) = self.rules.special() {
                 let label = kind.label();
                 if matches!(kind, Special::Creative | Special::Discs) {
@@ -504,13 +532,25 @@ impl Soundscape for Landscape {
         {
             wait = Some(wait.map_or(due, |ms| ms.min(due)));
         }
+        if let Some(due) = self.steps.queue(
+            world.player().filter(|_| self.nature),
+            self.rules.group(),
+            &input,
+            &mut plan,
+            &mut actions,
+        ) {
+            wait = Some(wait.map_or(due, |ms| ms.min(due)));
+        }
         self.wake_at = wait.map(|ms| now.saturating_add(ms));
         plan.wake_ms = wait;
         if !actions.is_empty() {
-            plan.batches.push(Batch {
-                at_frame: input.frame,
-                actions,
-            });
+            plan.batches.insert(
+                0,
+                Batch {
+                    at_frame: input.frame,
+                    actions,
+                },
+            );
         }
         plan
     }

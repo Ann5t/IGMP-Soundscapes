@@ -28,6 +28,20 @@ def prepare(build):
             "source": {"type": "object", "origin": "https://resources.download.minecraft.net",
                        "sha1": digest, "size": int(size)},
         }
+    for row in (rules / "actions.tsv").read_text(encoding="ascii").splitlines():
+        bank, _, digest, size, _ = row.split()
+        if bank == "2":
+            selected.add(digest)
+        build.assets[digest] = {
+            "format": "encoded",
+            "source": {"type": "object", "origin": "https://resources.download.minecraft.net",
+                       "sha1": digest, "size": int(size)},
+        }
+    # Missing optional action sounds stay quiet, including during cold start.
+    silent = out / "quiet-action.pcm"
+    silent.write_bytes(bytes(480))
+    build.audio("quiet-action", silent, "prepared")
+    build.preload.append("quiet-action")
     build.size += sum(build.assets[d]["source"]["size"] for d in selected)
     build.assets["personal"] = {"format": "encoded", "source": {"type": "folder"}}
     for n in [1, 2, *range(12, 29)]:

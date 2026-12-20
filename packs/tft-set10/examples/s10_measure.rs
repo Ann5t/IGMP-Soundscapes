@@ -112,13 +112,42 @@ fn stats(count: u64) {
     let mut comparisons = 0;
     let mut home_matches = 0;
     let mut drafts = 0;
+    let mut placements = [0u64; 8];
+    let mut waves = [0u64; 4];
+    let mut pvp: [Vec<u32>; 7] = Default::default();
+    let mut augments = Vec::new();
+    let mut draft_lengths = [0u64; 4];
+    let mut checkpoints = 0u64;
+    let mut mid_rounds = 0u64;
+    let mut mid_pairs = 0u64;
     for seed in 0..count {
         let plan = c.simulate(seed, None);
+        for d in &plan.drafts {
+            draft_lengths[usize::from(d.groups() - 1)] += 1;
+        }
+        let mut start = None;
+        for event in &plan.events {
+            if let Some((round, at)) = start {
+                if event.round == round {
+                    continue;
+                }
+                if matches!(round, 21 | 32 | 42) {
+                    augments.push(event.ds - at);
+                } else if round >= 21 && !carousel(round) && round % 10 != 7 {
+                    pvp[usize::from(round / 10 - 2)].push(event.ds - at);
+                }
+            }
+            start = Some((event.round, event.ds));
+        }
         confirmed_endings += u64::from(plan.elimination_delay.is_some());
         free += u64::from(plan.free_rolls);
-        let checkpoint = plan.events.iter().find(|e| e.round == 41).unwrap();
-        levels += u64::from(checkpoint.level);
-        funds += u64::from(checkpoint.gold);
+        placements[usize::from(plan.place) - 1] += 1;
+        waves[usize::from(plan.drafts[0].wave()) - 1] += 1;
+        if let Some(checkpoint) = plan.events.iter().find(|e| e.round == 41) {
+            levels += u64::from(checkpoint.level);
+            funds += u64::from(checkpoint.gold);
+            checkpoints += 1;
+        }
         if let Some(exit) = plan.events.iter().find(|e| e.late) {
             *knockouts.entry(exit.round).or_default() += 1;
         } else {
@@ -160,7 +189,9 @@ fn stats(count: u64) {
             }
             boards.insert(e.board);
         }
-        let mid = mid.map(Option::unwrap);
+        let mid: Vec<_> = mid.into_iter().flatten().collect();
+        mid_rounds += mid.len() as u64;
+        mid_pairs += mid.len().saturating_sub(1) as u64;
         active_count += mid.iter().map(|b| u64::from(b.count_ones())).sum::<u64>();
         changes += mid.windows(2).filter(|w| w[0] != w[1]).count() as u64;
         endings.insert(*path.last().unwrap());
@@ -174,8 +205,8 @@ fn stats(count: u64) {
     };
     println!(
         "first_out_by_round={knockouts:?} own_first_out={first_player_out} confirmed_endings={confirmed_endings} mean_level_41={:.3} mean_gold_41={:.3} mean_free_rolls={:.4}",
-        levels as f64 / count as f64,
-        funds as f64 / count as f64,
+        levels as f64 / checkpoints.max(1) as f64,
+        funds as f64 / checkpoints.max(1) as f64,
         free as f64 / count as f64
     );
     let mean_rolls = rolls.iter().map(|&a| u64::from(a)).sum::<u64>() as f64 / count as f64;
@@ -190,9 +221,22 @@ fn stats(count: u64) {
     );
     println!(
         "mean_active={:.5} changed={changes}/{} carousel_continued={continuations}/{comparisons} carousel_home={home_matches}/{drafts}",
-        active_count as f64 / (5 * count) as f64,
-        4 * count
+        active_count as f64 / mid_rounds.max(1) as f64,
+        mid_pairs
     );
+    println!("placements={placements:?} first_carousel_waves={waves:?}");
+    println!(
+        "draft_lengths_17_23_29_35s={draft_lengths:?} augment_ds={:?}",
+        percentiles(augments)
+    );
+    for (idx, rounds) in pvp.into_iter().enumerate().filter(|(_, r)| !r.is_empty()) {
+        println!(
+            "stage={} complete_pvp={} duration_ds={:?}",
+            idx + 2,
+            rounds.len(),
+            percentiles(rounds)
+        );
+    }
 }
 
 // Drive the public API using a silent clock. Count wakes, never a render

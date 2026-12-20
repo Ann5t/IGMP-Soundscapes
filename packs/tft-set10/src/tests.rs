@@ -179,17 +179,20 @@ fn only_a_confirmed_loss_ducks_the_mix_and_keeps_the_clock_running() {
         let mut s = Stage::default();
         let start = 487;
         visit(&mut s, start, opening(seed));
+        while s.upcoming.is_some() {
+            s.advance(48000);
+        }
         let mark = s.marks.iter().find(|m| matches!(m.cue, Cue::Eliminated));
         let end = start + u64::from(game.end) * 4800;
         let Some(delay) = game.elimination_delay else {
             assert!(mark.is_none());
-            assert_eq!(s.end, end);
+            assert_eq!(s.end, end + 8 * 48000);
             found[0] = true;
             continue;
         };
         let at = end + u64::from(delay) * 4800;
         assert_eq!(start + mark.unwrap().at, at);
-        assert_eq!(s.end, at + 6 * 48000);
+        assert_eq!(s.end, at + 8 * 48000);
         while s.start + s.marks[s.cursor].at < at {
             let frame = s.start + s.marks[s.cursor].at;
             visit(&mut s, frame, Event::Wake);
@@ -388,6 +391,7 @@ fn visit(stage: &mut Stage, frame: u64, event: Event) -> Plan {
 fn unavailable_batch_rejoins_at_one_offset_with_no_premature_stop() {
     let mut s = Stage::default();
     visit(&mut s, 0, opening(3));
+    s.upcoming = None;
     s.marks = score::compile(
         &[board(0, 11, INTRO, false), board(100, 21, *b"JDD", false)],
         400,
@@ -525,7 +529,8 @@ fn no_polling_and_no_lane_starts_in_the_past_even_at_an_odd_open_frame() {
             let mut stage = Stage::default();
             let mut frame = 487;
             let mut plan = stage.handle(input(frame, rate, opening(seed)));
-            let end = stage.end;
+            let end =
+                frame + u64::from(sim::simulate(seed, None).playback_end()) * u64::from(rate) / 10;
             let mut times = Vec::new();
             while frame < end {
                 assert!(
@@ -568,6 +573,7 @@ fn no_polling_and_no_lane_starts_in_the_past_even_at_an_odd_open_frame() {
 fn level_changes_reuse_the_same_phase_and_wait_for_an_in_progress_swap() {
     let mut stage = Stage::default();
     visit(&mut stage, 0, opening(2));
+    stage.upcoming = None;
     let events = [
         board(0, 11, INTRO, false),
         board(500, 22, *b"JDD", false),
@@ -827,6 +833,7 @@ fn waiting_and_release_preserve_the_band_on_new_and_legacy_hosts() {
                 draft,
                 board(450, 25, *b"KDD", false),
             ];
+            stage.upcoming = None;
             stage.marks = score::compile(&rows, 700, rate);
             let mut clock = Clock::default();
             let mut phases = Vec::new();
@@ -920,7 +927,7 @@ fn waiting_and_release_preserve_the_band_on_new_and_legacy_hosts() {
                 }
             }
             assert_eq!(phases, ["wait", "warn", "pick", "return"]);
-            assert_eq!(stage.display().detail.zh, "S10 2-5");
+            assert_eq!(stage.display().detail.zh, "S10 2-5 · 备战中");
         }
     }
 }
@@ -1058,6 +1065,114 @@ fn stereo_stems_share_a_playhead_and_keep_their_pan_during_pickups() {
             }
             assert_eq!(sum.is_empty(), at >= 96000);
         }
+    }
+}
+
+#[test]
+fn results_survive_retries_and_breathe_before_the_next_opening() {
+    for rate in [24000, 48000] {
+        let r = u64::from(rate);
+        let mut seen = [false; 2];
+        for seed in 0..64 {
+            let game = sim::simulate(seed, None);
+            let won = game.place == 1;
+            if seen[won as usize] {
+                continue;
+            }
+            let mut stage = Stage::default();
+            let start = 529;
+            let last = start + r * u64::from(game.playback_end()) / 10;
+            let mut at = start;
+            let mut result = false;
+            let mut draft = 0;
+            let mut stages = [false; 3];
+            let mut previous = String::new();
+            while at <= last - 4 * r {
+                let event = if at == start {
+                    opening(seed)
+                } else {
+                    Event::Wake
+                };
+                let plan = stage.handle(input(at, rate, event));
+                if let Some(display) = &plan.display {
+                    let s = &display.detail.zh;
+                    if at == start {
+                        assert!(s.contains("传送门投票"));
+                    }
+                    if s.contains("即将轮到你") {
+                        assert!(previous.contains("等待"));
+                    }
+                    if s.contains("轮到你") && !s.contains("即将") {
+                        let d = game.drafts[draft];
+                        assert!(s.contains(&format!("选秀 {}/{}", d.wave(), d.groups())));
+                        assert_eq!(previous.contains("即将"), d.wave() > 1);
+                        draft += 1;
+                    }
+                    previous = s.clone();
+                    for (i, key) in ["强化符文", "备战中", "战斗中"].iter().enumerate() {
+                        stages[i] |= s.contains(key);
+                    }
+                    if s.contains("名") {
+                        assert_eq!(at, start + u64::from(game.end) * r / 10);
+                        assert!(s.contains(&format!("第 {} 名", game.place)));
+                        assert_eq!(s.contains("胜利"), won);
+                        result = true;
+                    }
+                }
+                if stage.fading {
+                    assert_eq!(at, last - 4 * r);
+                    let stops = &plan.batches[0].actions;
+                    assert_eq!(stops.len(), 12);
+                    for action in stops {
+                        let Action::Stop {
+                            lane,
+                            fade_frames,
+                            curve,
+                        } = action
+                        else {
+                            panic!()
+                        };
+                        assert_ne!(lane, "bridge");
+                        assert_eq!(at + u64::from(*fade_frames), last - 3 * r / 4);
+                        assert_eq!((curve[0], *curve.last().unwrap()), (1., 0.));
+                        assert!(curve.windows(2).all(|w| w[0] >= w[1]));
+                    }
+                }
+                at += plan.wake_ms.unwrap() * r / 1000;
+            }
+            assert!(stage.fading && result && stages.into_iter().all(|v| v));
+            assert_eq!(draft, game.drafts.len());
+            assert_eq!(at, last);
+            stage.handle(input(
+                last - 3 * r,
+                rate,
+                Event::Unavailable { lanes: vec![] },
+            ));
+            let resumed = stage.handle(input(last - r, rate, Event::Wake));
+            assert!(resumed.batches.is_empty());
+            let next = stage.handle(input(last, rate, Event::Wake));
+            assert!(next.display.unwrap().detail.zh.contains("传送门投票"));
+            assert!(!stage.fading);
+            let mut count = 0;
+            for a in &next.batches[0].actions {
+                if let Action::Play {
+                    fade_frames,
+                    mode,
+                    offset_frames,
+                    ..
+                } = a
+                {
+                    assert_eq!(
+                        (*fade_frames, *offset_frames, *mode),
+                        (rate * 3 / 4, 0, Mode::Loop)
+                    );
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 2);
+            seen[won as usize] = true;
+        }
+        assert!(seen[0] && seen[1]);
     }
 }
 

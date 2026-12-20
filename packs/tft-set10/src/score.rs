@@ -209,9 +209,14 @@ pub(crate) fn elimination_gain(elapsed: u64, rate: u32) -> Vec<[f32; 2]> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Cue {
     ResumePiano,
+    Result(u8),
+    Release,
     Eliminated,
     NextUp,
     Pick,
+    Picked,
+    Combat,
+    Planning,
     Round(u8, bool),
     Level(f32),
     Change(Swap),
@@ -325,6 +330,20 @@ fn dynamics(marks: &mut Vec<Mark>, events: &[Event], end: u64, rate: u32) {
         };
         let start = u64::from(e.ds) * r / 10;
         let limit = rows.peek().map_or(end, |(_, x)| u64::from(x.ds) * r / 10);
+        // Show gameplay from its own clock, even if a gain ramp must wait
+        // for a stem swap. Augment rounds allow extra time before planning.
+        if combat_at == 52 && start + 20 * r < limit {
+            additions.push(Mark {
+                at: start + 20 * r,
+                cue: Cue::Planning,
+            });
+        }
+        if start + combat_at * r < limit {
+            additions.push(Mark {
+                at: start + combat_at * r,
+                cue: Cue::Combat,
+            });
+        }
         for (second, target) in [(5, 1.), (combat_at, level)] {
             if gain == target {
                 continue;
@@ -388,6 +407,10 @@ fn carousel_marks(
     marks.push(Mark {
         at: at + wave * 6 * r + r / 8,
         cue: Cue::Pick,
+    });
+    marks.push(Mark {
+        at: at + wave * 6 * r + 3 * r,
+        cue: Cue::Picked,
     });
 }
 

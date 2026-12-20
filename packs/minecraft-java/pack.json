@@ -1,6 +1,6 @@
 {
   "id": "minecraft-java",
-  "revision": 11,
+  "revision": 12,
   "title": {
     "en": "Minecraft Java",
     "zh": "Minecraft Java 版"
@@ -19,7 +19,8 @@
     "imports-1",
     "local-time-1",
     "preview-handoff-1",
-    "track-credit-1"
+    "track-credit-1",
+    "now-playing-detail-1"
   ],
   "notice": {
     "version": 1,
@@ -369,6 +370,14 @@
             "zh": "关"
           }
         }
+      ]
+    },
+    {
+      "key": "player",
+      "label": { "en": "Auto world", "zh": "自动世界" },
+      "values": [
+        { "value": "on", "label": { "en": "Follow a player", "zh": "跟随玩家" } },
+        { "value": "off", "label": { "en": "Ambience only", "zh": "仅漫游" } }
       ]
     },
     {

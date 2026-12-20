@@ -58,7 +58,40 @@ fn entry<'a>(
     id
 }
 
+fn player_table() {
+    println!("cargo::rerun-if-changed=rules/actions.tsv");
+    let mut banks = BTreeMap::<&str, [Vec<(&str, f32)>; 3]>::new();
+    for line in include_str!("rules/actions.tsv").lines() {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        let [bank, key, digest, size, gain] = fields.as_slice() else {
+            panic!("invalid action")
+        };
+        let bank: usize = bank.parse().unwrap();
+        assert!(key.bytes().all(|c| c.is_ascii_uppercase()));
+        assert_eq!(digest.len(), 40);
+        assert!(digest.bytes().all(|c| c.is_ascii_hexdigit()) && size.parse::<u64>().unwrap() > 0);
+        let gain: f32 = gain.parse().unwrap();
+        assert!(gain > 0. && gain <= 1.);
+        banks.entry(key).or_default()[bank].push((digest, gain));
+    }
+    let mut out = String::new();
+    for (key, variants) in banks {
+        writeln!(out, "const {key}:Sound=Sound([").unwrap();
+        for pool in variants {
+            assert!(!pool.is_empty() && pool.len() < 16);
+            writeln!(out, "&{pool:?},").unwrap();
+        }
+        out.push_str("]);\n");
+    }
+    fs::write(
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("actions.rs"),
+        out,
+    )
+    .unwrap();
+}
+
 fn main() {
+    player_table();
     println!("cargo::rerun-if-changed=rules/pools.tsv");
     println!("cargo::rerun-if-changed=rules/levels.tsv");
     println!("cargo::rerun-if-changed=rules/special.tsv");

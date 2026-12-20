@@ -1,11 +1,12 @@
 //! Advance at playback and environment events, never by polling the tick clock.
+use crate::explorer::{Conditions, Explorer};
 use crate::music::Rules;
 use serde::{Deserialize, Serialize};
 
 const DAY: u64 = 24000;
 // IDs match tools/catalog.py. Scene 1 is the menu, never a destination.
 // Approximate geographic neighbours, not Minecraft terrain generation.
-const EDGES: [&[u8]; 12] = [
+pub(crate) const EDGES: [&[u8]; 12] = [
     &[2, 4, 6, 8],
     &[],
     &[0, 3, 4, 6, 7],
@@ -36,6 +37,8 @@ struct State {
     site: Option<u64>,
     #[serde(default)]
     elapsed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    player: Option<Explorer>,
 }
 impl State {
     fn fresh(seed: u64) -> Self {
@@ -52,6 +55,7 @@ impl State {
             seed: rng.get_seed(),
             site: Some(seed),
             elapsed: 0,
+            player: None,
         }
     }
     fn valid(&self) -> bool {
@@ -111,6 +115,29 @@ impl State {
         }
         self.seed = rng.get_seed();
     }
+    fn follow(&mut self, mut ms: u64) {
+        let Some(mut p) = self.player.take() else {
+            return;
+        };
+        // Split at decisions, not at every game tick. Advance the weather
+        // and daylight before asking where to go next.
+        while ms > 0 {
+            let span = ms.min(u64::from(p.left));
+            self.advance(span, false);
+            p.left -= span as u32;
+            ms -= span;
+            if p.left == 0 {
+                p.next(Conditions {
+                    tick: self.time_ms / 50,
+                    rain: self.rain,
+                    storm: self.rain && self.thunder,
+                });
+                self.scene = p.scene;
+                self.site = Some(p.site());
+            }
+        }
+        self.player = Some(p);
+    }
     fn snapshot(&self, scene: u8) -> i32 {
         let period = match self.time_ms / 50 {
             0..12000 => 0,
@@ -133,6 +160,7 @@ pub struct World {
     state: State,
     running_since: Option<u64>,
     roam: bool,
+    follow: bool,
 }
 impl World {
     /// Apply a launch choice once. The game clock never polls the host.
@@ -172,6 +200,7 @@ impl World {
                 .unwrap_or_else(|| State::fresh(seed)),
             running_since: None,
             roam: true,
+            follow: false,
         }
     }
     pub fn checkpoint(&self) -> String {
@@ -180,13 +209,40 @@ impl World {
     pub fn apply(&mut self, now: u64, rules: Rules) {
         self.advance_to(now);
         self.roam = rules.auto();
+        self.follow = false;
         if rules.scene() != 1 {
             self.running_since = Some(now);
         }
     }
+    pub fn follow(&mut self, enabled: bool) {
+        self.follow = enabled && self.roam;
+        if self.follow {
+            let s = &mut self.state;
+            let site = s.site.unwrap_or(s.seed);
+            if let Some(p) = s.player.as_mut().filter(|p| p.valid()) {
+                if p.scene != s.scene || p.site() != site {
+                    // Quiet roaming may have moved the listener before
+                    // autonomous play resumes. Keep the existing supplies.
+                    p.rejoin(s.scene);
+                    s.site = Some(p.site());
+                }
+            } else {
+                s.player = Some(Explorer::new(s.scene, site));
+                s.site = Some(site);
+            }
+        }
+    }
+    pub fn player(&self) -> Option<&Explorer> {
+        self.state.player.as_ref().filter(|_| self.follow)
+    }
     fn advance_to(&mut self, now: u64) {
         if let Some(start) = self.running_since.take() {
-            self.state.advance(now.saturating_sub(start), self.roam);
+            let delta = now.saturating_sub(start);
+            if self.follow {
+                self.state.follow(delta);
+            } else {
+                self.state.advance(delta, self.roam);
+            }
         }
     }
     pub fn environment(&mut self, now: u64, rules: Rules) -> crate::ambient::Place {
@@ -209,9 +265,11 @@ impl World {
         if s.rain_decay > 0 {
             ticks = ticks.min(s.rain_decay);
         }
-        if self.roam {
+        if self.roam && !self.follow {
             ticks = ticks.min(s.move_in);
         }
+        let player = self.player();
+        let until = ticks * 50 - s.time_ms % 50;
         crate::ambient::Place {
             group: rules.group(),
             scene: self.scene(rules),
@@ -219,7 +277,9 @@ impl World {
             rain: s.rain || s.rain_decay > 0,
             storm: s.rain && s.thunder,
             elapsed: s.elapsed,
-            until: ticks * 50 - s.time_ms % 50,
+            camp: player.is_some_and(Explorer::at_camp),
+            sheltered: player.is_some_and(Explorer::sheltered),
+            until: player.map_or(until, |p| until.min(u64::from(p.left))),
         }
     }
     pub fn snapshot(&self, scene: u8) -> i32 {
@@ -246,6 +306,7 @@ mod tests {
 
                 running_since: Some(0),
                 roam: false,
+                follow: false,
             };
             let rules = Rules::from_settings(&std::collections::BTreeMap::from([(
                 "scene".into(),
@@ -280,6 +341,7 @@ mod tests {
 
             running_since: Some(0),
             roam: true,
+            follow: false,
         };
         let rules = Rules::default();
         assert!(world.environment(98804, rules).rain);

@@ -9,6 +9,8 @@ struct Site {
     seed: u64,
     scene: u8,
     group: Option<u8>,
+    camp: bool,
+    sheltered: bool,
     local: Neighbourhood,
 }
 
@@ -19,8 +21,14 @@ impl Site {
 
     fn prepare(&mut self, p: Place, enabled: bool) -> bool {
         let group = enabled.then_some(p.group);
-        if self.group == group {
+        if self.group == group && self.camp == p.camp && self.sheltered == p.sheltered {
             return false;
+        }
+        let rebuild = self.group != group || self.camp != p.camp;
+        self.camp = p.camp;
+        self.sheltered = p.sheltered;
+        if !rebuild {
+            return true;
         }
         self.group = group;
         self.local = if enabled {
@@ -90,6 +98,8 @@ impl Travel {
                     seed: p.site,
                     scene: p.scene,
                     group: None,
+                    camp: p.camp,
+                    sheltered: p.sheltered,
                     local: Neighbourhood::default(),
                 });
             }
@@ -102,7 +112,14 @@ impl Travel {
             if age >= MS {
                 self.crossing = None;
             } else {
-                if c.old.prepare(p, enabled) {
+                if c.old.prepare(
+                    Place {
+                        camp: c.old.camp,
+                        sheltered: c.old.sheltered,
+                        ..p
+                    },
+                    enabled,
+                ) {
                     self.cached = None;
                 }
                 if age < MS / 2 {
@@ -111,6 +128,8 @@ impl Travel {
                     }
                     p.site = c.old.seed;
                     p.scene = c.old.scene;
+                    p.camp = c.old.camp;
+                    p.sheltered = c.old.sheltered;
                 }
             }
         }
@@ -128,22 +147,36 @@ impl Travel {
         if let Some(c) = &mut self.crossing {
             frame.remaining = LENGTH as f32 - distance;
             c.old.local.poll(p, frame, -distance);
-            // Re-evaluate light twice a second only while crossing.
-            frame.wait = frame.wait.min(500 - elapsed % 500);
         }
         new.poll(p, frame, LENGTH as f32 - distance);
         let step = (elapsed.min(MS) / 500) as i32;
+        let sky_new = if destination.sheltered {
+            0
+        } else {
+            sky(destination.seed, destination.scene, new)
+        };
+        let sky_old = self.crossing.as_ref().map_or(sky_new, |c| {
+            if c.old.sheltered {
+                0
+            } else {
+                sky(c.old.seed, c.old.scene, &c.old.local)
+            }
+        });
+        // Positive skylight overrides local block lights at every probe.
+        // Equal visible endpoints therefore need neither probes nor an
+        // intermediate wake. The biome midpoint above still takes effect.
+        if sky_new > 0 && sky_new == sky_old {
+            return 64 * mood::rate(sky_new, 0);
+        }
+        if self.crossing.is_some() {
+            frame.wait = frame.wait.min(500 - elapsed % 500);
+        }
         if let Some((at, value)) = self.cached
             && at == step
         {
             return value;
         }
         let z = step * LENGTH / 16;
-        let sky_new = sky(destination.seed, destination.scene, new);
-        let sky_old = self
-            .crossing
-            .as_ref()
-            .map_or(sky_new, |c| sky(c.old.seed, c.old.scene, &c.old.local));
         let mut rng = fastrand::Rng::with_seed(0xa817);
         let mut sum = 0;
         // Reuse the same 64 eye-relative probes so lighting doesn't flicker at rest.
