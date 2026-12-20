@@ -1,10 +1,12 @@
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 
-from assemble import Builder, check_revisions
+from assemble import Builder, assemble, check_revisions
 
 
 class ConfigOnly(unittest.TestCase):
@@ -65,6 +67,48 @@ class ConfigOnly(unittest.TestCase):
         self.assertEqual(check_revisions({}, [release], [release]), [release])
         newer = dict(release, revision=2)
         self.assertEqual(check_revisions({}, [newer], [release]), [newer])
+
+    def test_retired_revisions_survive_repeated_catalog_builds_on_disk(self):
+        root = self.root.parent
+        folder = root / "packs/example"
+        shutil.copytree(self.root, folder)
+        pack = folder / "pack.json"
+        out = root / "out"
+        ledger = out / "revisions.json"
+        body = out / "body.json"
+        catalog = out / "library/catalog.json"
+
+        # Exercise the real staging and replace steps without requiring a signing key.
+        def fake_run(_player, tool, *args):
+            if tool != "cargo":
+                _, source, index, key, _ = args
+                index.write_bytes(source.read_bytes())
+                key.write_text("fixture")
+
+        with (patch("assemble.ROOT", root), patch("assemble.run", fake_run),
+              patch("assemble.cargo_target_dir", return_value=root)):
+            pack.write_text(json.dumps(self.info))
+            assemble(root, out, 0)
+            first = json.loads(body.read_bytes())["releases"]
+            self.assertEqual(len(first), 1)
+            pack.rename(folder / "withdrawn.json")
+            assemble(root, out, 0)
+            self.assertEqual(json.loads(ledger.read_bytes()), first)
+            self.assertEqual(json.loads(catalog.read_bytes())["releases"], [])
+            self.assertFalse((out / "library/revisions.json").exists())
+            before = [p.read_bytes() for p in (ledger, body, catalog)]
+            self.info["title"]["en"] = "Updated"
+            pack.write_text(json.dumps(self.info))
+            with self.assertRaises(ValueError):
+                assemble(root, out, 0)
+            self.assertEqual([p.read_bytes() for p in (ledger, body, catalog)], before)
+            self.info["revision"] = 2
+            pack.write_text(json.dumps(self.info))
+            assemble(root, out, 0)
+            self.assertEqual([r["revision"] for r in json.loads(ledger.read_bytes())], [1, 2])
+            current = json.loads(catalog.read_bytes())
+            self.assertEqual(current["sequence"], 3)
+            self.assertEqual([r["revision"] for r in current["releases"]], [2])
 
     def test_paths_and_scripts_are_rejected(self):
         self.item["file"] = "../elsewhere.wav"

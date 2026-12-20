@@ -40,6 +40,7 @@ def main():
 def exercise(player, fixtures, seconds, objects):
     assemble(player, fixtures, 2)
     run(ROOT, "cargo", "run", "--locked", "--release", "-p", "igmp-transcript", "--", fixtures / "trace")
+    run(player, "cargo", "test", "--locked", "--release", "-p", "igmp-player", "--example", "audition")
     run(player, "cargo", "build", "--locked", "--release", "-p", "igmp-player", "--examples")
     suffix = ".exe" if os.name == "nt" else ""
     examples = cargo_target_dir(player) / "release/examples"
