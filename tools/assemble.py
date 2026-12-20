@@ -131,13 +131,14 @@ class Builder:
         return info
 
 
-def check_revisions(previous, releases):
+def check_revisions(previous, releases, archive=()):
     # Fail before making a signed catalog the client would reject.
     known = {(r["id"], r["revision"]): r for r in previous.get("releases", [])}
+    retired = {(r["id"], r["revision"]): r for r in archive}
     seen = set()
     for release in releases:
         key = (release["id"], release["revision"])
-        if key in seen or known.get(key, release) != release:
+        if key in seen or known.get(key, release) != release or retired.get(key, release) != release:
             raise ValueError(f"Choose a new revision for {key[0]} (current {key[1]})")
         seen.add(key)
     # Keep compatible older revisions available for clients without new capabilities.
@@ -180,7 +181,16 @@ def assemble(player, out, probe):
                 releases.append(Builder(file.parent, dict(info, revision=revision), Path(temp), library).build())
     body = out / "body.json"
     old = json.loads(body.read_bytes()) if body.exists() else {}
-    history = check_revisions(old, releases)
+    # Keep withdrawn rows outside the signed discovery index. A new listing
+    # cannot rewrite an old revision or silently reactivate other old rows.
+    ledger = out / "revisions.json"
+    archive = json.loads(ledger.read_bytes()) if ledger.exists() else []
+    history = check_revisions(old, releases, archive)
+    revisions = {(r["id"], r["revision"]): r for r in archive}
+    for row in old.get("releases", []) + history:
+        key = row["id"], row["revision"]
+        if revisions.setdefault(key, row) != row:
+            raise ValueError(f"Conflicting revision history for {key}")
     catalog = {"schema": 1, "sequence": old.get("sequence", 0) + 1, "releases": history,
                "revoked": old.get("revoked", [])}
     run(player, "cargo", "build", "--release", "--locked", "-p", "igmp-player", "--example", "seal")
@@ -198,6 +208,8 @@ def assemble(player, out, probe):
                 (stage / "fixture.json").write_bytes(encoded(fixture))
                 run(player, tool, out / "development.pk8", stage / "fixture.json",
                     out / f"fixture-{name}.json", stage / "public.hex")
+        (stage / "revisions.json").write_bytes(encoded(list(revisions.values())))
+        (stage / "revisions.json").replace(ledger)
         (stage / "public.hex").replace(out / "public.hex")
         (stage / "body.json").replace(body)
         (stage / "catalog.json").replace(library / "catalog.json")

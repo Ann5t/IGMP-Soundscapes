@@ -56,6 +56,16 @@ class ConfigOnly(unittest.TestCase):
         manifest = json.loads((self.blobs / release["manifest"]["sha256"]).read_bytes())
         self.assertEqual(manifest["attribution"]["zh"], "作者")
 
+    def test_relisting_checks_retired_revisions_without_making_them_discoverable(self):
+        release = self.build()
+        previous = {"releases": [release]}
+        self.assertEqual(check_revisions(previous, []), [])
+        with self.assertRaises(ValueError):
+            check_revisions({"releases": []}, [dict(release, download_bytes=1)], [release])
+        self.assertEqual(check_revisions({}, [release], [release]), [release])
+        newer = dict(release, revision=2)
+        self.assertEqual(check_revisions({}, [newer], [release]), [newer])
+
     def test_paths_and_scripts_are_rejected(self):
         self.item["file"] = "../elsewhere.wav"
         with self.assertRaises(ValueError):
