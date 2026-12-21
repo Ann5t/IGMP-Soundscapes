@@ -110,6 +110,29 @@ class ConfigOnly(unittest.TestCase):
             self.assertEqual(current["sequence"], 3)
             self.assertEqual([r["revision"] for r in current["releases"]], [2])
 
+            self.info["revision"] = 3
+            pack.write_text(json.dumps(self.info))
+            assemble(root, out, 0, current_only=True)
+            self.assertEqual([r["revision"] for r in json.loads(ledger.read_bytes())], [1, 2, 3])
+            current = json.loads(catalog.read_bytes())
+            self.assertEqual([r["revision"] for r in current["releases"]], [3])
+            pack.write_text(json.dumps(dict(self.info, revision=2, title={"en": "Changed"})))
+            with self.assertRaises(ValueError):
+                assemble(root, out, 0, current_only=True)
+            self.assertEqual(json.loads(catalog.read_bytes()), current)
+
+    def test_preview_fallback_requires_a_pinned_manifest_and_capability(self):
+        self.info["preview_for"] = ["a" * 64]
+        with self.assertRaises(ValueError):
+            self.build()
+        self.info["required"] = ["playlist-1", "preview-fallback-1"]
+        self.info["preview_for"] = ["*"]
+        with self.assertRaises(ValueError):
+            self.build()
+        self.info["preview_for"] = ["b" * 64, "b" * 64]
+        with self.assertRaises(ValueError):
+            self.build()
+
     def test_paths_and_scripts_are_rejected(self):
         self.item["file"] = "../elsewhere.wav"
         with self.assertRaises(ValueError):

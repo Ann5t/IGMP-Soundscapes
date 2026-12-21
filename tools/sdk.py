@@ -23,15 +23,16 @@ def prepare(player=None):
     ]
     for repo in candidates:
         protocol = repo / "crates/protocol"
-        if not (protocol / "Cargo.toml").is_file():
+        files = ("Cargo.toml", "src/lib.rs", "src/score.rs")
+        if not all((protocol / name).is_file() for name in files):
             continue
-        for name in ["Cargo.toml", "src/lib.rs"]:
+        for name in files:
             to = ROOT / "sdk" / name
             to.parent.mkdir(parents=True, exist_ok=True)
             if not to.exists() or to.read_bytes() != (protocol / name).read_bytes():
                 shutil.copyfile(protocol / name, to)
         return repo.resolve()
-    raise FileNotFoundError("Use --player with the matching IGMP checkout")
+    raise FileNotFoundError("Use --player with a matching IGMP checkout containing crates/protocol/src/score.rs")
 
 
 if __name__ == "__main__":

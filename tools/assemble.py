@@ -64,7 +64,9 @@ class Builder:
     def art(self, name, stem):
         self.artwork[name] = {}
         for key, suffix in [("wide", ""), ("tall", "-tall")]:
-            file = self.root / "artwork" / f"{stem}{suffix}.png"
+            # Keep PNG for existing packs. A WebP pack must advertise its decoder.
+            extension = "webp" if "webp-art-1" in self.info.get("required", ()) else "png"
+            file = self.root / "artwork" / f"{stem}{suffix}.{extension}"
             if (not file.resolve().is_relative_to(self.root.resolve()) or file.is_symlink()
                     or not 0 < file.stat().st_size <= 8 * 1024 * 1024):
                 raise ValueError("Invalid image")
@@ -119,6 +121,14 @@ class Builder:
         if self.program is None:
             raise ValueError("Missing program")
         manifest = {k: info.pop(k) for k in ("settings", "next", "save_version", "reads")}
+        if "preview_for" in info:
+            older = info.pop("preview_for")
+            if ("preview-fallback-1" not in info["required"] or not isinstance(older, list)
+                    or not 1 <= len(older) <= 16
+                    or not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in older)
+                    or len(set(older)) != len(older)):
+                raise ValueError("Expected distinct previous manifest digests for preview fallback")
+            manifest["preview_for"] = older
         if "attribution" in info:
             if "attribution-1" not in info["required"]:
                 raise ValueError("Require attribution-1 when the About page must show a credit")
@@ -154,14 +164,16 @@ def main():
                         help="Include the indicated local test revisions")
     parser.add_argument("--profile", choices=("preview", "tests"),
                         help="Keep the two-game build and laboratory indexes independent")
+    parser.add_argument("--current-only", action="store_true",
+                        help="List only this build's revisions for a self-contained app bundle")
     args = parser.parse_args()
     if args.profile == "preview" and args.probe:
         parser.error("The test probe does not belong in a listening preview")
     out = ROOT / "out" / (args.profile or "")
-    assemble(prepare(args.player), out, args.probe)
+    assemble(prepare(args.player), out, args.probe, current_only=args.current_only)
 
 
-def assemble(player, out, probe):
+def assemble(player, out, probe, *, current_only=False):
     """Create a reviewed local catalog, preserving all previously signed revisions."""
     if probe not in (0, 1, 2):
         raise ValueError("Unexpected test revision")
@@ -191,7 +203,8 @@ def assemble(player, out, probe):
         key = row["id"], row["revision"]
         if revisions.setdefault(key, row) != row:
             raise ValueError(f"Conflicting revision history for {key}")
-    catalog = {"schema": 1, "sequence": old.get("sequence", 0) + 1, "releases": history,
+    catalog = {"schema": 1, "sequence": old.get("sequence", 0) + 1,
+               "releases": releases if current_only else history,
                "revoked": old.get("revoked", [])}
     run(player, "cargo", "build", "--release", "--locked", "-p", "igmp-player", "--example", "seal")
     tool = cargo_target_dir(player) / "release/examples" / ("seal.exe" if os.name == "nt" else "seal")

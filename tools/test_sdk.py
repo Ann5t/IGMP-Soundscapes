@@ -7,7 +7,24 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from sdk import cargo_target_dir
+from sdk import cargo_target_dir, prepare
+
+
+class MatchingPlayer(unittest.TestCase):
+    def test_a_partial_or_older_protocol_cannot_overwrite_the_paired_sdk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            protocol = root / "IGMP/crates/protocol"
+            (protocol / "src").mkdir(parents=True)
+            (protocol / "src/lib.rs").write_text("lib")
+            (protocol / "Cargo.toml").write_text("package")
+            with patch("sdk.ROOT", root):
+                with self.assertRaisesRegex(FileNotFoundError, "score.rs"):
+                    prepare(root / "IGMP")
+                self.assertFalse((root / "sdk").exists())
+                (protocol / "src/score.rs").write_text("score")
+                prepare(root / "IGMP")
+                self.assertEqual((root / "sdk/src/score.rs").read_text(), "score")
 
 
 @unittest.skipUnless(shutil.which("cargo"), "requires Cargo")
