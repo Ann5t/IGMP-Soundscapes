@@ -1,12 +1,18 @@
 {
   "id": "minecraft-java",
-  "revision": 12,
+  "revision": 13,
   "title": {
     "en": "Minecraft Java",
     "zh": "Minecraft Java 版"
   },
+  "preview_for": [
+    "b2909064e56cb0b2ec2989e9def151771ce7b4a35ef1f7c12abb5ad50adb376b",
+    "a1bd0010c5f671d8842bbabde6aa5f42c93437b7d8ea7de205a2d5b94f0b32a3"
+  ],
   "required": [
+    "preview-fallback-1",
     "wasm-1",
+    "webp-art-1",
     "frames-1",
     "loops-1",
     "objects-1",

@@ -33,7 +33,7 @@
 
 **玩家走进小屋，雨还在下。** [玩家行为](packs/minecraft-java/src/explorer.rs)决定何时回家，[环境模拟](packs/minecraft-java/src/ambient.rs)判断头顶是否有遮挡，[雨声规则](packs/minecraft-java/src/ambient/rain.rs)控制声音怎样淡出。[音乐调度](packs/minecraft-java/src/music.rs)依照版本、地点与曲间留白选曲。
 
-r12 默认跟随一名模拟玩家。采木、搭屋、下矿都会改变周围的声音。在「设置 → 自动世界」选「仅漫游」可关掉玩家动作。首次使用须确认资源说明，随后按需获取官方音频。默认世界约 400 MiB，缺少原曲时可能先听到合成示例。
+r13 默认跟随一名模拟玩家。采木、搭屋、下矿都会改变周围的声音。在「设置 → 自动世界」选「仅漫游」可关掉玩家动作。首次使用须确认资源说明，随后按需获取官方音频。默认世界约 400 MiB，缺少原曲时可能先听到合成示例。
 
 [世界规则](packs/minecraft-java/README.md) · [声景清单](packs/minecraft-java/pack.json) · [试听原创雨声小样](https://ann5t.github.io/igmp-site/?scene=rain)
 
@@ -41,13 +41,13 @@ r12 默认跟随一名模拟玩家。采木、搭屋、下矿都会改变周围�
 
 **同一轮选秀，有人先入场，有人还在等。** 八名模拟玩家共用[卡池和商店规则](packs/tft-set10/src/sim/market.rs)。[对局模拟](packs/tft-set10/src/sim/lobby.rs)按存活玩家的血量安排入场批次，[编曲时间线](packs/tft-set10/src/score.rs)让音乐在等待时变轻、轮到你时恢复。
 
-r12 在本机模拟一局，跟随其中一人的阵容组合旋律、和声与鼓点，无需连接游戏。默认离线播放原创合成分轨。可导入有权使用的立体声 WAV，保留原采样率。r10 分轨和旧版 PCM 也能继续用。
+r13 在本机模拟一局，跟随其中一人的阵容组合旋律、和声与鼓点，无需连接游戏。默认在本机边播边合成原创分轨，离线也能听。可导入有权使用的立体声 WAV，保留原采样率。r10 分轨和旧版 PCM 也能继续用。
 
 [对局规则](packs/tft-set10/README.md) · [导入分轨](packs/tft-set10/README.md#试听和导入) · [试听原创舞台小样](https://ann5t.github.io/igmp-site/?scene=remix)
 
 ## 在本机试听
 
-按[播放器构建指南](https://github.com/Ann5t/IGMP#在源码工作区运行)准备同级的 `IGMP` 和 `IGMP-Soundscapes` 源码目录。需要 Rust stable、Python 3.11+ 和桌面构建依赖。构建会运行本地 Python 和 Rust 代码，请先审查。使用本机默认编译目标，从声景库根目录运行。
+按[播放器构建指南](https://github.com/Ann5t/IGMP#在源码工作区运行)准备同级的 `IGMP` 和 `IGMP-Soundscapes` 源码目录。需要 Rust stable、Python 3.11+ 和桌面构建依赖。构建会运行本地 Python 和 Rust 代码，请先审查。r13 需要支持 WebP 背景和本地合成的播放器，请配合 IGMP 0.1.24 预览版源码或对应的主分支使用。使用本机默认编译目标，从声景库根目录运行。
 
 ```sh
 rustup target add wasm32-unknown-unknown

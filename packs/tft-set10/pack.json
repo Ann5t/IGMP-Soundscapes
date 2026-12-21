@@ -1,15 +1,22 @@
 {
   "id": "tft-set10",
-  "revision": 12,
+  "revision": 13,
   "title": {
     "en": "TFT Set 10 · Remix Rumble",
     "zh": "云顶之弈 S10 · 强音争霸"
   },
+  "preview_for": [
+    "7a6ccdb2ac6eed664467da15a1b34ddf2f191910a7060d19472794cc9943b269",
+    "30019d8a48859e18f618361de2f2bf183f7ec64ea90a7d955e295b0d42f8b75e"
+  ],
   "required": [
+    "preview-fallback-1",
     "wasm-1",
     "frames-1",
     "loops-1",
     "wave-loops-1",
+    "score-1",
+    "webp-art-1",
     "attribution-1"
   ],
   "optional": [

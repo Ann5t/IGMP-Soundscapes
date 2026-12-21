@@ -1,13 +1,9 @@
-//! Original audition material, synthesized entirely on the build machine.
+//! Author the original preview as a score. Only the score ships.
 //! Independent parts share harmony, bar positions and the exact loop period.
+use igmp_protocol::score::{Event, RATE, Score, Voice, advance};
 use igmp_stage::{Bridge, rules::ROLES};
-use std::{
-    f32::consts::TAU,
-    io::{self, Write},
-    path::Path,
-};
+use std::{f32::consts::TAU, io, path::Path};
 
-const RATE: usize = 48_000;
 // Bass, third, fifth, upper colour. The last early bar leads into the first.
 // 28 @ 140 and 32 @ 180 both span an integral number of PCM samples.
 const CHORDS: [[u8; 4]; 8] = [
@@ -25,13 +21,8 @@ fn samples(beats: usize, bpm: usize) -> usize {
     (beats * RATE * 60 + bpm / 2) / bpm
 }
 
-fn noise(seed: &mut u32) -> f32 {
-    *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-    (*seed as i32 as f32) / 2147483648.0
-}
-
 struct Loop {
-    audio: Vec<f32>,
+    score: Score,
     bpm: usize,
     seed: u32,
 }
@@ -45,16 +36,15 @@ impl Loop {
         let start = self.position(step);
         let frames = self.position(step + len) - start;
         let inc = TAU * 440. * 2f32.powf((pitch as f32 - 69.) / 12.) / RATE as f32;
-        let n = self.audio.len();
-        for i in 0..frames {
-            let x = i as f32 / frames as f32;
-            let attack = (i as f32 / ((0.038 - 0.033 * bright) * RATE as f32)).min(1.);
-            let env = attack * (1. - x) * (1. - x * bright);
-            let phase = i as f32 * inc;
-            let tone = phase.sin()
-                + bright * (1. - x) * (0.38 * (2. * phase).sin() + 0.2 * (3. * phase).sin());
-            self.audio[(start + i) % n] += tone * env * gain;
-        }
+        self.score.events.push(Event {
+            at: start % self.score.frames,
+            length: frames,
+            voice: Voice::Tone {
+                step: inc,
+                volume: gain,
+                bright,
+            },
+        });
     }
 
     fn melody(&mut self, bar: usize, key: u8) {
@@ -160,36 +150,31 @@ impl Loop {
             b'S' => (0x1311, 0x1210, 0xeeee),
             _ => (0x0485, 0x1010, 0x5d55),
         };
-        let n = self.audio.len();
         for step in 0..16 {
-            let start = self.position(bar * 16 + step);
             let flag = 1 << step;
-            let mut last = 0.;
-            let hit = snare & flag != 0 || (bar % 4 == 3 && step == 15);
-            for i in 0..RATE / 4 {
-                let x = i as f32 / (RATE / 4) as f32;
-                let t = x * 0.25;
-                let v = noise(&mut self.seed);
-                let mut sound = 0.;
-                if kick & flag != 0 {
-                    sound += 0.81
-                        * (TAU * (51. * t + 2.4 * (1. - (-50. * t).exp()))).sin()
-                        * (1. - x).powi(4);
-                }
-                if hit {
-                    sound += (v * 0.45 + 0.27 * (TAU * 177. * t).sin()) * (1. - x).powi(5);
-                }
-                if hat & flag != 0 {
-                    sound += (v - last) * 0.13 * (1. - x).powi(if step % 4 == 2 { 9 } else { 22 });
-                }
-                last = v;
-                self.audio[(start + i) % n] += sound * (i as f32 / 16.).min(1.);
-            }
+            let voice = Voice::Kit {
+                seed: self.seed,
+                kick: kick & flag != 0,
+                hit: snare & flag != 0 || (bar % 4 == 3 && step == 15),
+                hat: if hat & flag == 0 {
+                    0
+                } else if step % 4 == 2 {
+                    9
+                } else {
+                    22
+                },
+            };
+            self.score.events.push(Event {
+                at: self.position(bar * 16 + step),
+                length: RATE / 4,
+                voice,
+            });
+            self.seed = advance(self.seed, RATE / 4);
         }
     }
 }
 
-fn render(late: bool, role: usize, key: u8) -> Vec<f32> {
+fn render(late: bool, role: usize, key: u8) -> Score {
     let (cycle, bpm) = if late { (8, 180) } else { (7, 140) };
     let bars = if !late && key == b'0' {
         8 * cycle
@@ -197,7 +182,11 @@ fn render(late: bool, role: usize, key: u8) -> Vec<f32> {
         cycle
     };
     let mut track = Loop {
-        audio: vec![0.; samples(bars * 4, bpm)],
+        score: Score {
+            frames: samples(bars * 4, bpm),
+            events: Vec::new(),
+            gain: 1.,
+        },
         bpm,
         seed: key as u32 + 1,
     };
@@ -209,42 +198,43 @@ fn render(late: bool, role: usize, key: u8) -> Vec<f32> {
             _ => track.drums(bar, key),
         }
     }
-    track.audio
+    track.score
 }
 
 // Three short original links between tempo grids. The pitch sweep and
 // transient decay have no dependency on a user's optional stems.
-fn link(bridge: Bridge) -> Vec<f32> {
-    let mut seed = 1;
+fn link(bridge: Bridge) -> Score {
     let n = bridge.samples() as usize * RATE / 24_000;
     let (root, slope) = match bridge {
         Bridge::Enter => (164.81, 82.4),
         Bridge::Return => (246.94, -82.4),
         Bridge::Tempo => (110., 110.),
     };
-    (0..n)
-        .map(|i| {
-            let t = i as f32 / RATE as f32;
-            let x = i as f32 / n as f32;
-            let a = TAU * t * (root + 0.5 * x * slope);
-            let hit = (1. - (x * 4.).fract()).powi(4);
-            let env = (t * 65.).min(1.) * ((1. - x) * 12.).min(1.);
-            env * (0.24 * (a.sin() + 0.4 * (1.5 * a).sin()) * (1. - x)
-                + 0.16 * (TAU * t * 82.4069).sin() * (0.25 + hit)
-                + noise(&mut seed) * 0.11 * (hit + x * x))
-        })
-        .collect()
+    Score {
+        frames: n,
+        gain: 1.,
+        events: vec![Event {
+            at: 0,
+            length: n,
+            voice: Voice::Sweep { root, slope },
+        }],
+    }
 }
 
-fn write_pcm(path: &Path, audio: &[f32], rms: f32) -> io::Result<()> {
+fn reference(score: &Score) -> Vec<f32> {
+    let mut audio = vec![0.; score.frames];
+    score.mix(0, &mut audio);
+    audio
+}
+
+// Preserve the original RMS and peak limits. Measuring the gain here means
+// a listener can hear the first block without analyzing the whole loop.
+fn write_score(path: &Path, mut score: Score, rms: f32) -> io::Result<()> {
+    let audio = reference(&score);
     let energy = audio.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>();
     let peak = audio.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-    let gain = (rms / (energy / audio.len() as f64).sqrt() as f32).min(0.60 / peak);
-    let mut file = io::BufWriter::new(std::fs::File::create(path)?);
-    for value in audio {
-        file.write_all(&((value * gain * 32767.) as i16).to_le_bytes())?;
-    }
-    file.flush()
+    score.gain = (rms / (energy / audio.len() as f64).sqrt() as f32).min(0.60 / peak);
+    std::fs::write(path, score.encode())
 }
 
 fn main() -> io::Result<()> {
@@ -253,15 +243,15 @@ fn main() -> io::Result<()> {
     for (name, late) in [("early", false), ("late", true)] {
         for (role, keys) in ROLES.iter().enumerate() {
             for key in keys.iter().copied().chain((role == 1).then_some(b'0')) {
-                let path = dir.join(format!("demo-{name}-{}-{role}.pcm", key as char));
-                write_pcm(&path, &render(late, role, key), [0.118, 0.148, 0.109][role])?;
+                let path = dir.join(format!("demo-{name}-{}-{role}.score", key as char));
+                write_score(&path, render(late, role, key), [0.118, 0.148, 0.109][role])?;
             }
         }
     }
     for bridge in Bridge::ALL {
-        write_pcm(
-            &dir.join(format!("{}.pcm", bridge.asset())),
-            &link(bridge),
+        write_score(
+            &dir.join(format!("{}.score", bridge.asset())),
+            link(bridge),
             0.133,
         )?;
     }
@@ -279,7 +269,7 @@ mod tests {
         for (late, beats, bpm) in [(false, 28, 140), (true, 32, 180)] {
             for (role, keys) in ROLES.iter().enumerate() {
                 for key in keys.iter().copied().chain((role == 1).then_some(b'0')) {
-                    let audio = render(late, role, key);
+                    let audio = reference(&render(late, role, key));
                     let repeats = if !late && key == b'0' { 8 } else { 1 };
                     assert_eq!(audio.len() * bpm, repeats * beats * RATE * 60);
                     assert!(audio.iter().all(|v| v.is_finite()));
@@ -303,7 +293,7 @@ mod tests {
         }
         assert_eq!(signals.len(), 60);
         for bridge in Bridge::ALL {
-            let clip = link(bridge);
+            let clip = reference(&link(bridge));
             assert_eq!(clip.len() as u64, bridge.samples() * RATE as u64 / 24_000);
             assert_eq!(clip[0], 0.);
             assert!(clip.last().unwrap().abs() < 0.001);

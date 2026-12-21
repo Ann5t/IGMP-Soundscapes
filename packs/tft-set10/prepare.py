@@ -1,5 +1,4 @@
 """Original synthesized loops plus an optional import of user-owned stems."""
-import wave
 
 
 def add_wave(build, name):
@@ -17,13 +16,9 @@ def add_import(build, name):
 def prepare(build):
     build.module("igmp-stage")
     out = build.render("igmp-stage", "preview")
-    for path in sorted(out.glob("demo-*.pcm")):
+    for path in sorted(out.glob("demo-*.score")):
         key = path.stem
-        audio = path.with_suffix(".wav")
-        with wave.open(str(audio), "wb") as file:
-            file.setparams((1, 2, 48000, 0, "NONE", ""))
-            file.writeframes(path.read_bytes())
-        build.audio(key, audio, "wave")
+        build.audio(key, path, "score")
         build.preload.append(key)
         stem = key.removeprefix("demo-")
         add_wave(build, stem)
